@@ -1,1 +1,124 @@
-# Couchcast
+# CouchCast
+
+Couch-to-TV torrent streaming. A PC docked to the TV (built for a **ROG Ally**
+plugged into a Samsung Frame over HDMI) does the downloading and playing. Your
+phone is the remote.
+
+- **Phone:** search for something to watch (or paste a magnet link). Pick a
+  title and CouchCast recommends a version, balancing quality, size and how
+  available it is. You see estimates like *"1080p · 2.1 GB · starts in ~20 s ·
+  plays smoothly"*. Tap **Watch now** and it starts on the TV.
+- **TV:** a full-screen home screen with Continue Watching, current downloads
+  and a QR code for the phone. Videos play full screen in [mpv](https://mpv.io),
+  which handles virtually any format, so there are no TV codec problems.
+- **Remote:** play/pause, ±10/30 s, a scrub bar, volume, and audio/subtitle
+  track pickers.
+- **A real library:** episodes are grouped into shows, even across torrents
+  (a season pack plus a single episode you grabbed later end up in one show).
+  Each show has a page with artwork, a description, season tabs and an episode
+  list with stills, so you can see what you've watched and what's next.
+  Movies get their own section.
+- **Come back later:** your position is saved every few seconds. Home shows
+  Continue Watching. A show's Play button resumes your episode or starts the
+  next one, and when an episode ends the next one starts, even if it's in a
+  different torrent.
+
+```
+ phone (web app) ──Wi-Fi──▶ CouchCast server ──▶ qBittorrent (downloads in order)
+                                   │
+                                   └──▶ mpv, full screen on the TV
+                                        (reads the file through CouchCast's stream,
+                                         which waits for each piece to arrive)
+```
+
+## Set up on the ROG Ally
+
+1. On the Ally, open **PowerShell** (Start menu → type `powershell`) and paste:
+   ```powershell
+   irm https://raw.githubusercontent.com/mgillezeau/couchcast/main/windows/get.ps1 | iex
+   ```
+2. Answer **Y** to "Install?", then **Yes** to the Windows permission prompt.
+   It takes a few minutes.
+3. The TV shows CouchCast with a QR code. Scan it with your phone and choose
+   **Add to Home Screen**.
+
+That's it. Running the same line again later updates CouchCast and keeps your
+settings.
+
+What the installer does: installs Python, qBittorrent and mpv; saves videos to
+your microSD card if one is inserted (otherwise `Videos\CouchCast`); sets your
+home Wi-Fi to *Private* and opens CouchCast's port on private networks only;
+keeps the Ally awake while plugged in; and starts CouchCast when you sign in.
+qBittorrent's control panel is only reachable from the Ally itself.
+
+`windows\stop.ps1` stops CouchCast and `windows\start.ps1` starts it again
+(in `%LOCALAPPDATA%\CouchCast\app`). Logs are in
+`%LOCALAPPDATA%\CouchCast\couchcast.log`.
+
+### Nice to have
+- **Automatic sign-in.** CouchCast starts when Windows signs in, so after a
+  reboot it waits at the lock screen until you sign in once.
+- **80% charge limit** (Armoury Crate SE → battery settings), since the Ally
+  is plugged in all the time.
+
+## Settings (`config.toml`)
+
+See `config.example.toml`. The ones you're most likely to change:
+
+| Setting | What it does |
+|---|---|
+| `download_dir` | Where videos go |
+| `ready_bytes` | How much of the start of a video must be downloaded before it plays (default 40 MB). Raise it if playback stalls early |
+| `[search] archive` | Built-in search of the Internet Archive (on by default) |
+| `[search] max_resolution` | Highest resolution **Recommended** will pick (default 1080; 2160 allows 4K) |
+| `[[search.sources]]` | Add your own sources: any Torznab feed (Prowlarr, Jackett…), as many as you like. Their results get the same recommendations |
+| `[player] extra_args` | Extra mpv options, e.g. `["--hwdec=d3d11va"]` |
+| `[metadata]` | Show artwork and episode names come from [TVmaze](https://www.tvmaze.com) (free, no key). Add a free TMDB API key for movie posters and descriptions, or set `enabled = false` to stay offline |
+
+## Search and recommendations
+
+- **Built in:** the [Internet Archive](https://archive.org), with public-domain
+  and freely licensed films, classic TV, cartoons and documentaries. No setup,
+  no account. Archive titles download straight from the Archive's servers
+  (not BitTorrent). That's faster, it fetches only the version you picked, and
+  you can jump anywhere in the video right away.
+- **Your own sources:** add Torznab feeds under `[[search.sources]]` in
+  `config.toml`. Results are grouped by title (a movie, a season pack, or an
+  episode) and ranked the same way.
+- **How "Recommended" is chosen:** each version gets an estimate of how long
+  it takes to start (size, seeders, and your download speed, which CouchCast
+  measures from your real downloads) and whether it will play without pausing
+  (your speed vs. the video's bitrate). Recommended is the best quality, up to
+  `max_resolution`, that plays smoothly. Among near-equal options it takes the
+  smaller download. **Faster** and **Best quality** are offered alongside.
+  Camera recordings, samples, clips and dead torrents are never recommended.
+
+## Good to know
+
+- **Jumping ahead** past what's downloaded pauses playback (the phone shows
+  *Buffering*) until the download catches up. Downloads run in order from
+  the start; qBittorrent's API has no way to say "fetch this part next".
+- Shows and episodes are recognised from file names (`S01E02`, `1x02`,
+  `Season 1/02 - Title`, anime-style `Show - 05`). If a show gets the wrong
+  artwork, use **⋯ → Fix match** on its page. Samples, `.nfo` files and
+  artwork files in torrents are skipped automatically.
+- Anyone on your home network can open the remote. There's no login.
+- Only download things you have the right to.
+- If qBittorrent quits or crashes, CouchCast restarts it within about 10 seconds.
+
+## Running on Linux / developing
+
+```bash
+sudo apt install qbittorrent-nox mpv
+pip install -r requirements.txt
+cp config.example.toml config.toml
+python -m couchcast setup-qbittorrent   # while qBittorrent isn't running
+python -m couchcast                     # phone: http://<ip>:8765  TV: /tv
+python -m pytest tests
+```
+`--headless` runs mpv without video or audio, which is handy for testing.
+
+## Ideas for later
+- Turn the Frame on and switch it to the Ally's HDMI input when you hit Play
+  (SmartThings API)
+- Delete watched downloads automatically after N days

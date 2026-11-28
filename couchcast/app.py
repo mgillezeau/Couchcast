@@ -1,0 +1,584 @@
+"""The CouchCast server: web API for the phone, TV screen, and the stream that
+feeds mpv while a torrent is still downloading."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import logging
+import mimetypes
+import socket
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path, PurePath
+from urllib.parse import unquote
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from .config import Config, find_mpv, find_qbittorrent
+from .db import DB
+from .catalog import Catalog
+from .library import Library, pretty_title
+from .metadata import Metadata
+from .player import Player
+from .qbit import Qbit, QbitError
+from .httpdl import http_id
+from .ranking import rank
+from .search import Search, Source
+
+log = logging.getLogger("couchcast")
+STATIC = Path(__file__).parent / "static"
+CHUNK = 1 << 20
+
+MIME = {".mkv": "video/x-matroska", ".mp4": "video/mp4", ".m4v": "video/mp4",
+        ".webm": "video/webm", ".avi": "video/x-msvideo", ".mov": "video/quicktime",
+        ".ts": "video/mp2t", ".m2ts": "video/mp2t"}
+
+
+def lan_ip() -> str:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))  # no packets sent; just picks the LAN interface
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+class CouchCast:
+    def __init__(self, cfg: Config, headless_player: bool = False):
+        self.cfg = cfg
+        self.db = DB(cfg.data_dir / "couchcast.db")
+        self.qbit = Qbit(cfg.qbittorrent.url, cfg.qbittorrent.username, cfg.qbittorrent.password)
+        self.library = Library(self.qbit, self.db, cfg.download_dir, cfg.ready_bytes,
+                               cfg.data_dir / "downloads")
+        self.catalog = Catalog(self.library)
+        self.metadata = Metadata(self.db, cfg.data_dir / "images", cfg.metadata.enabled,
+                                 cfg.metadata.tmdb_api_key)
+        self._last_payload = ""
+        self.search = Search([Source(x.get("name") or "Source", x["url"], x.get("apikey", ""))
+                              for x in cfg.search.all_sources()], cfg.search.archive)
+        self.player = Player(find_mpv(cfg), cfg.player.fullscreen, cfg.player.extra_args,
+                             headless=headless_player)
+        self.player.on_event(self._on_player_event)
+        self.sockets: set[WebSocket] = set()
+        self.toasts: list[dict] = []
+        self.lan_url = f"http://{lan_ip()}:{cfg.port}"
+        self._task: asyncio.Task | None = None
+        self._last_save = 0.0
+        self._last_qbit_try = 0.0
+        self._kick = asyncio.Event()
+
+    # lifecycle -------------------------------------------------------------
+    async def start(self) -> None:
+        await self._connect_qbit()
+        self.library.restore_direct()
+        self._task = asyncio.create_task(self._loop())
+        log.info("Phone remote: %s   TV screen: %s/tv", self.lan_url, self.lan_url)
+
+    async def _connect_qbit(self) -> None:
+        self._last_qbit_try = time.monotonic()
+        try:
+            v = await self.qbit.ensure_running(find_qbittorrent(self.cfg), self.cfg.qbittorrent.launch)
+            log.info("qBittorrent %s connected", v)
+        except QbitError as e:
+            log.error("%s", e)
+            self.library.error = str(e)
+
+    async def stop(self) -> None:
+        self.save_progress()
+        if self._task:
+            self._task.cancel()
+        await self.player.shutdown()
+        await self.qbit.close()
+        await self.metadata.close()
+        await self.search.close()
+        await self.library.http.close()
+
+    async def _loop(self) -> None:
+        while True:
+            try:
+                await self.library.refresh()
+                if self.library.error and time.monotonic() - self._last_qbit_try > 10:
+                    await self._connect_qbit()  # qBittorrent quit or crashed: bring it back
+                await self._autoplay()
+                self._track_speed()
+                self._fetch_metadata()
+                if time.monotonic() - self._last_save > 5:
+                    self.save_progress()
+                await self.broadcast()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("tick failed")
+            try:
+                await asyncio.wait_for(self._kick.wait(), 1.0)
+            except asyncio.TimeoutError:
+                pass
+            self._kick.clear()
+
+    def _track_speed(self) -> None:
+        """Remember how fast downloads actually go, to estimate start times.
+        The best recent speed counts, fading 10% a day so a move to slower
+        internet is noticed."""
+        total = sum(t.info.get("dlspeed", 0) for t in self.library.torrents.values())
+        now = time.time()
+        best = self.connection_speed()
+        if total > (best or 0):
+            self.db.set_setting("speed", {"bps": total, "at": now})
+
+    def connection_speed(self) -> float | None:
+        s = self.db.get_setting("speed")
+        if not s:
+            return None
+        days = (time.time() - s["at"]) / 86400
+        return s["bps"] * 0.9 ** days
+
+    async def add(self, source: str, autoplay: bool, files: list[str] | None = None,
+                  direct: dict | None = None, hint: dict | None = None) -> str:
+        if direct:
+            base = direct.get("base_url", "")
+            if not base.startswith("https://archive.org/download/") or not direct.get("files"):
+                raise QbitError("Direct downloads are only for the Internet Archive")
+            dfiles = [{"name": str(f["name"]), "size": int(f["size"])} for f in direct["files"]]
+            if any(".." in PurePath(f["name"]).parts or PurePath(f["name"]).is_absolute() for f in dfiles):
+                raise QbitError("Bad file name")
+            folder = unquote(base.rstrip("/").rsplit("/", 1)[-1])
+            hid = http_id(base + "|" + "|".join(f["name"] for f in dfiles))
+            # Save under a folder per item, like a torrent would.
+            dfiles = [{"name": f"{folder}/{f['name']}", "size": f["size"], "remote": f["name"]} for f in dfiles]
+            name = (hint or {}).get("title") or folder
+            return await self.library.add_direct(hid, name, base, dfiles, autoplay, hint)
+        torrent = None
+        if source.startswith("http"):
+            source, torrent = await self._fetch_torrent(source)
+        return await self.library.add(source, autoplay, files, torrent, hint)
+
+    async def _fetch_torrent(self, url: str) -> tuple[str, bytes | None]:
+        """Download a .torrent ourselves (proxy-aware, and we learn its hash
+        immediately). Indexer links sometimes redirect to a magnet instead."""
+        c = self.search.client
+        for _ in range(6):
+            r = await c.get(url, follow_redirects=False)
+            if r.is_redirect:
+                loc = r.headers.get("location", "")
+                if loc.startswith("magnet:"):
+                    return loc, None
+                url = str(r.url.join(loc))
+                continue
+            r.raise_for_status()
+            if not r.content.startswith(b"d"):
+                raise QbitError("That link didn't return a torrent file")
+            return url, r.content
+        raise QbitError("Too many redirects fetching the torrent")
+
+    def _fetch_metadata(self) -> None:
+        if self.metadata.enabled and not self.metadata._busy:
+            wanted = self.catalog.wanted_metadata(self.catalog.build())
+
+            async def run():
+                if await self.metadata.fill_missing(wanted):
+                    self.kick()
+            asyncio.create_task(run())
+
+    def kick(self) -> None:
+        self._kick.set()
+
+    def toast(self, text: str) -> None:
+        self.toasts.append({"id": time.time(), "text": text})
+        self.toasts = self.toasts[-5:]
+
+    # playback ----------------------------------------------------------------
+    def save_progress(self) -> None:
+        self._last_save = time.monotonic()
+        pos = self.player.current_position()
+        if pos:
+            meta, position, duration = pos
+            if position and duration:
+                self.db.save_progress(meta["hash"], meta["index"], position, duration)
+
+    async def play(self, h: str, idx: int | None = None, from_start: bool = False) -> None:
+        st = self.library.torrents.get(h)
+        if not st or not st.files:
+            raise HTTPException(409, "Still fetching torrent info, try again in a moment")
+        if idx is None:
+            idx = self.library.default_file(h)
+        f = st.file(idx) if idx is not None else None
+        if f is None or f.kind != "video":
+            raise HTTPException(404, "No playable video in this torrent")
+        path = st.disk_path(f)
+        if (st.complete or f.progress >= 1.0) and path:
+            source = str(path)
+        else:
+            source = f"http://127.0.0.1:{self.cfg.port}/stream/{h}/{idx}"
+        start = 0.0 if from_start else self.library.resume_point(h, idx)
+        self.save_progress()
+        info = self.catalog.locate(h, idx) or {}
+        title = " · ".join(x for x in (info.get("title"), info.get("subtitle")) if x) \
+            or pretty_title(PurePath(f.name).name)
+        meta = {"hash": h, "index": idx, "local": path is not None and source == str(path),
+                "kind": info.get("kind"), "item_id": info.get("id"), "show": info.get("title"),
+                "subtitle": info.get("subtitle"), "art": info.get("art"), "poster": info.get("poster")}
+        await self.player.play(source, title, start, meta)
+        self.kick()
+
+    async def _autoplay(self) -> None:
+        for item in self.db.items():
+            if not item["autoplay"]:
+                continue
+            h = item["hash"]
+            st = self.library.torrents.get(h)
+            idx = self.library.default_file(h)
+            if not st or idx is None:
+                continue
+            f = st.file(idx)
+            if f and self.library.is_ready(st, f):
+                self.db.set_item(h, autoplay=0)
+                if self.player.state()["playing"]:
+                    self.toast(f"{pretty_title(PurePath(f.name).name)} is ready to play")
+                else:
+                    await self.play(h, idx)
+
+    async def _on_player_event(self, event: str, msg: dict) -> None:
+        if event == "end-file":
+            meta, pos, dur = msg.get("meta"), msg.get("position"), msg.get("duration")
+            reason = msg.get("reason")
+            if meta and dur:
+                watched = True if reason == "eof" else None
+                self.db.save_progress(meta["hash"], meta["index"], pos or 0, dur, watched)
+            if meta and reason == "eof":
+                info = self.catalog.locate(meta["hash"], meta["index"]) or {}
+                if info.get("next"):
+                    self.toast(f"Up next: {info['next_label']}")
+                    try:
+                        await self.play(*info["next"], from_start=True)
+                    except HTTPException as e:
+                        self.toast(e.detail)
+            if reason == "error":
+                self.toast("mpv couldn't play that file")
+        elif event == "file-loaded":
+            await self._load_external_subs()
+        elif event == "player-died":
+            self.toast("Player closed")
+        self.kick()
+
+    async def _load_external_subs(self) -> None:
+        cur = self.player.current
+        if not cur:
+            return
+        st = self.library.torrents.get(cur["hash"])
+        video = st.file(cur["index"]) if st else None
+        if not st or not video:
+            return
+        vdir = PurePath(video.name).parent
+        for f in st.files:
+            if f.kind != "sub" or f.progress < 1.0:
+                continue
+            if cur.get("local") and PurePath(f.name).parent == vdir:
+                continue  # mpv's --sub-auto already picks these up
+            p = st.disk_path(f)
+            if p:
+                await self.player.add_subtitle(str(p))
+
+    # state -------------------------------------------------------------------
+    def state(self) -> dict:
+        snap = self.library.snapshot()
+        snap["catalog"] = self.catalog.build()
+        snap["metadata_enabled"] = self.metadata.enabled
+        snap["player"] = self.player.state()
+        snap["toasts"] = self.toasts
+        snap["lan_url"] = self.lan_url
+        snap["search_enabled"] = bool(self.cfg.search.archive or self.cfg.search.all_sources())
+        snap["search_sources"] = (["Internet Archive"] if self.cfg.search.archive else []) + \
+            [s.name for s in self.search.sources]
+        snap["speed"] = self.connection_speed()
+        snap["download_dir"] = str(self.cfg.download_dir)
+        snap["ready_bytes"] = self.cfg.ready_bytes
+        return snap
+
+    async def broadcast(self) -> None:
+        if not self.sockets:
+            return
+        payload = json.dumps(self.state())
+        if payload == self._last_payload:
+            return
+        self._last_payload = payload
+        dead = []
+        for ws in list(self.sockets):
+            try:
+                await ws.send_text(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.sockets.discard(ws)
+
+
+def create_app(cfg: Config, headless_player: bool = False) -> FastAPI:
+    cc = CouchCast(cfg, headless_player)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        await cc.start()
+        yield
+        await cc.stop()
+
+    app = FastAPI(title="CouchCast", lifespan=lifespan)
+    app.state.cc = cc
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    @app.get("/")
+    async def phone():
+        return FileResponse(STATIC / "phone.html")
+
+    @app.get("/tv")
+    async def tv():
+        return FileResponse(STATIC / "tv.html")
+
+    @app.get("/manifest.webmanifest")
+    async def manifest():
+        return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json")
+
+    @app.get("/api/state")
+    async def state():
+        return cc.state()
+
+    @app.websocket("/ws")
+    async def ws(sock: WebSocket):
+        await sock.accept()
+        cc.sockets.add(sock)
+        await sock.send_text(json.dumps(cc.state()))
+        try:
+            while True:
+                await sock.receive_text()
+        except WebSocketDisconnect:
+            pass
+        finally:
+            cc.sockets.discard(sock)
+
+    @app.get("/api/qr.svg")
+    async def qr():
+        import qrcode
+        import qrcode.image.svg
+        img = qrcode.make(cc.lan_url, image_factory=qrcode.image.svg.SvgPathFillImage, box_size=10, border=1)
+        buf = io.BytesIO()
+        img.save(buf)
+        return Response(buf.getvalue(), media_type="image/svg+xml")
+
+    async def body(req: Request) -> dict:
+        try:
+            return await req.json()
+        except Exception:
+            return {}
+
+    @app.post("/api/add")
+    async def add(req: Request):
+        b = await body(req)
+        source = (b.get("source") or "").strip()
+        if not b.get("direct") and not (source.startswith("magnet:") or source.startswith("http")):
+            raise HTTPException(400, "Paste a magnet link or a .torrent URL")
+        hint = None
+        if b.get("title"):
+            hint = {"title": str(b["title"])[:200], "year": b.get("year") if isinstance(b.get("year"), int) else None}
+        try:
+            h = await cc.add(source, bool(b.get("autoplay", True)), b.get("files") or None,
+                             b.get("direct") or None, hint)
+        except QbitError as e:
+            raise HTTPException(502, str(e))
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Couldn't fetch the torrent: {e}")
+        cc.kick()
+        return {"hash": h}
+
+    @app.post("/api/play")
+    async def play(req: Request):
+        b = await body(req)
+        try:
+            await cc.play(b["hash"], b.get("index"), bool(b.get("from_start")))
+        except RuntimeError as e:
+            raise HTTPException(500, str(e))
+        return {"ok": True}
+
+    @app.post("/api/remove")
+    async def remove(req: Request):
+        b = await body(req)
+        cur = cc.player.current
+        if cur and cur["hash"] == b["hash"]:
+            await cc.player.stop()
+        await cc.library.remove(b["hash"], bool(b.get("delete_files", True)))
+        cc.kick()
+        return {"ok": True}
+
+    @app.post("/api/watched")
+    async def watched(req: Request):
+        b = await body(req)
+        p = cc.db.progress().get((b["hash"], b["index"]), {})
+        cc.db.save_progress(b["hash"], b["index"], 0 if not b.get("watched") else p.get("duration", 0),
+                            p.get("duration", 0), bool(b.get("watched")))
+        cc.kick()
+        return {"ok": True}
+
+    @app.post("/api/player/{action}")
+    async def player(action: str, req: Request):
+        b = await body(req)
+        v = b.get("value")
+        p = cc.player
+        if action == "toggle":
+            await p.toggle_pause()
+        elif action == "seek":
+            await p.seek(float(v), "relative")
+        elif action == "seek_abs":
+            await p.seek(float(v), "absolute")
+        elif action == "stop":
+            cc.save_progress()
+            await p.stop()
+        elif action == "volume":
+            await p.set_volume(float(v))
+        elif action in ("cycle_sub", "cycle_audio"):
+            await p.cycle(action.split("_")[1])
+        elif action == "track":
+            await p.set_track(b["kind"], v)
+        else:
+            raise HTTPException(404, "unknown action")
+        await asyncio.sleep(0.05)
+        cc.kick()
+        return {"ok": True}
+
+    @app.get("/img")
+    async def img(u: str):
+        try:
+            got = await cc.metadata.image(u)
+        except Exception:
+            got = None
+        if not got:
+            raise HTTPException(404)
+        path, mime = got
+        return FileResponse(path, media_type=mime, headers={"Cache-Control": "public, max-age=604800"})
+
+    @app.get("/api/library/{kind}/{item_id}")
+    async def details(kind: str, item_id: str):
+        if kind not in ("show", "movie"):
+            raise HTTPException(404)
+        found = cc.catalog.find(kind, item_id)
+        if not found:
+            raise HTTPException(404, "Not in your library anymore")
+        return found
+
+    @app.post("/api/watched_many")
+    async def watched_many(req: Request):
+        b = await body(req)
+        prog = cc.db.progress()
+        for fid in b.get("ids", []):
+            h, _, idx = fid.rpartition(":")
+            p = prog.get((h, int(idx)), {})
+            dur = p.get("duration", 0)
+            cc.db.save_progress(h, int(idx), dur if b.get("watched") else 0, dur, bool(b.get("watched")))
+        cc.kick()
+        return {"ok": True}
+
+    @app.post("/api/remove_many")
+    async def remove_many(req: Request):
+        b = await body(req)
+        cur = cc.player.current
+        for h in b.get("hashes", []):
+            if cur and cur["hash"] == h:
+                await cc.player.stop()
+            await cc.library.remove(h, bool(b.get("delete_files", True)))
+        cc.kick()
+        return {"ok": True}
+
+    @app.post("/api/fix_match")
+    async def fix_match(req: Request):
+        b = await body(req)
+        if not b.get("key") or not (b.get("query") or "").strip():
+            raise HTTPException(400, "Type the show or movie name")
+        cc.db.set_meta_query(b["key"], b["query"].strip())
+        cc.kick()
+        return {"ok": True}
+
+    @app.get("/api/search")
+    async def search(q: str):
+        if not q.strip():
+            return {"sections": [], "errors": []}
+        return await cc.search.search(q.strip())
+
+    @app.get("/api/title/{tid:path}")
+    async def title(tid: str):
+        try:
+            t = await cc.search.title(tid)
+        except Exception as e:
+            raise HTTPException(502, f"Couldn't load that title: {e}")
+        if not t:
+            raise HTTPException(404, "Nothing downloadable there")
+        ranked = rank(t["releases"], cc.connection_speed(), cfg.ready_bytes, cfg.search.max_resolution)
+        t["releases"] = ranked["releases"]
+        t["speed"] = ranked["speed"]
+        t["speed_measured"] = cc.connection_speed() is not None
+        for r in t["releases"]:  # JSON can't carry infinity
+            for k in ("start_secs", "finish_secs"):
+                if r[k] == float("inf"):
+                    r[k] = None
+        return t
+
+    @app.api_route("/stream/{h}/{idx}", methods=["GET", "HEAD"])
+    async def stream(h: str, idx: int, request: Request):
+        st = cc.library.torrents.get(h)
+        f = st.file(idx) if st else None
+        if not f:
+            raise HTTPException(404)
+        size = f.size
+        start, end = 0, size - 1
+        status = 200
+        rng = request.headers.get("range")
+        if rng and rng.startswith("bytes="):
+            a, _, b = rng[6:].split(",")[0].partition("-")
+            if a:
+                start = int(a)
+                end = min(int(b), size - 1) if b else size - 1
+            else:  # suffix range: last N bytes
+                start = max(0, size - int(b))
+            if start >= size:
+                return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+            status = 206
+        headers = {"Accept-Ranges": "bytes", "Content-Length": str(end - start + 1)}
+        if status == 206:
+            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        mime = MIME.get(PurePath(f.name).suffix.lower()) or mimetypes.guess_type(f.name)[0] \
+            or "application/octet-stream"
+        if request.method == "HEAD":
+            return Response(status_code=status, headers=headers, media_type=mime)
+
+        async def body_iter():
+            pos = start
+            while pos <= end:
+                n = min(CHUNK, end - pos + 1)
+                await cc.library.wait_for_range(h, idx, pos, pos + n - 1)
+                path = None
+                while path is None:
+                    path = st.disk_path(f)
+                    if path is None:
+                        await asyncio.sleep(0.5)
+                data = await asyncio.to_thread(_read, path, pos, n)
+                if not data:
+                    await asyncio.sleep(0.5)
+                    continue
+                pos += len(data)
+                yield data
+
+        return StreamingResponse(body_iter(), status_code=status, headers=headers, media_type=mime)
+
+    @app.exception_handler(HTTPException)
+    async def http_err(request: Request, exc: HTTPException):
+        return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
+
+    return app
+
+
+def _read(path: Path, pos: int, n: int) -> bytes:
+    with open(path, "rb") as fh:
+        fh.seek(pos)
+        return fh.read(n)

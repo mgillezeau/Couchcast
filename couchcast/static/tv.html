@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="/static/icon.svg">
+  <link rel="stylesheet" href="/static/app.css">
+  <title>CouchCast TV</title>
+</head>
+<body>
+<div class="tv">
+  <header>
+    <div class="brand">Couch<span>Cast</span></div>
+    <div class="clock" id="clock"></div>
+  </header>
+  <main>
+    <div id="content"></div>
+    <aside>
+      <div class="hint">Scan to control</div>
+      <img src="/api/qr.svg" alt="QR code for the phone remote">
+      <div class="url" id="url"></div>
+    </aside>
+  </main>
+</div>
+<script type="module">
+import { connect, esc, fmtTime, artStyle, statusText } from "/static/common.js";
+const $ = (id) => document.getElementById(id);
+let last = "";
+
+const tick = () => {
+  $("clock").textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+};
+tick(); setInterval(tick, 5000);
+
+function art(src, key, label, ratio, extra = "") {
+  // the label sits under the image, so it only shows when there's no artwork
+  return `<div class="art" style="aspect-ratio:${ratio};${artStyle(key)}"><span class="lbl">${esc(label)}</span>
+    ${src ? `<img src="${esc(src)}" alt="" onerror="this.remove()">` : ""}${extra}</div>`;
+}
+function render(s) {
+  $("url").textContent = s.lan_url;
+  const c = s.catalog || { shows: [], movies: [], continue: [], recent: [] };
+  const show = (id) => c.shows.find((x) => x.id === id), movie = (id) => c.movies.find((x) => x.id === id);
+  const bar = (p) => (p > 0 ? `<div class="bar"><i style="width:${p}%"></i></div>` : "");
+  let html = s.error ? `<div class="error">${esc(s.error)}</div>` : "";
+  const cw = c.continue.slice(0, 4).map((x) => {
+    if (x.kind === "show") {
+      const sh = show(x.id), n = sh?.next;
+      if (!n) return "";
+      const p = n.position > 15 ? (n.position / n.duration) * 100 : 0;
+      return `<div class="tile wide">${art(n.still || sh.poster, sh.id, sh.title, "16/9", bar(p))}
+        <div class="cap"><b>${esc(sh.title)}</b> · ${esc(n.code)} ${esc(n.title)}</div></div>`;
+    }
+    const m = movie(x.id);
+    return m ? `<div class="tile wide">${art(m.backdrop || m.poster, m.id, m.title, "16/9", bar((m.position / m.duration) * 100))}
+      <div class="cap"><b>${esc(m.title)}</b> · ${fmtTime(m.duration - m.position)} left</div></div>` : "";
+  }).join("");
+  if (cw) html += `<h2>Continue watching</h2><div class="shelf">${cw}</div>`;
+  const dl = s.items.filter((i) => i.progress < 1 && !i.missing).slice(0, 3);
+  if (dl.length) {
+    html += `<h2>Downloading</h2>${dl.map((i) => `
+      <div class="dl"><div style="flex:1;min-width:0">
+        <div class="title">${esc(i.name)}</div><div class="sub">${esc(statusText(i))}</div>
+        <div class="bar"><i style="width:${i.progress * 100}%"></i></div></div></div>`).join("")}`;
+  }
+  const recent = c.recent.slice(0, 7).map((r) => (r.kind === "show" ? show(r.id) : movie(r.id))).filter(Boolean);
+  if (recent.length) {
+    html += `<h2>Recently added</h2><div class="shelf">${recent.map((it) => `<div class="tile poster">${art(it.poster, it.id, it.title, "2/3")}</div>`).join("")}</div>`;
+  }
+  if (!cw && !dl.length && !recent.length) {
+    html += `<div class="empty">Scan the code with your phone, paste a magnet link,<br>and it'll start playing here.</div>`;
+  }
+  if (html !== last) { $("content").innerHTML = html; last = html; }
+}
+connect((s) => s && render(s));
+</script>
+</body>
+</html>

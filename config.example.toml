@@ -1,0 +1,50 @@
+# CouchCast settings. Copy to config.toml and edit.
+
+# Port the phone remote and TV screen are served on.
+port = 8765
+
+# Where videos are downloaded. On the Ally, a microSD card or USB drive is a
+# good idea, e.g. "D:/CouchCast".
+download_dir = "~/Videos/CouchCast"
+
+# Where CouchCast keeps its database (watch progress etc).
+data_dir = "~/.couchcast"
+
+# Bytes from the start of a video that must be downloaded before "Play" is
+# offered (and before autoplay kicks in). Bigger = fewer stalls at the start.
+ready_bytes = 40_000_000
+
+[qbittorrent]
+url = "http://127.0.0.1:8080"
+username = ""          # leave empty if "bypass auth for localhost" is on
+password = ""
+launch = true          # start qBittorrent automatically if it isn't running
+path = ""              # auto-detected when empty
+
+[player]
+mpv_path = ""          # auto-detected when empty
+fullscreen = true
+extra_args = []        # e.g. ["--hwdec=d3d11va"]
+
+[search]
+# Built-in search of the Internet Archive (public-domain and freely licensed
+# films, classic TV, cartoons, documentaries). No setup needed.
+archive = true
+# "Recommended" picks the best version up to this resolution that starts fast
+# and plays smoothly on your connection. 2160 allows 4K.
+max_resolution = 1080
+
+# Add your own sources: any Torznab feed (Prowlarr, Jackett, ...). Results
+# from every source are ranked the same way. Copy this block per source.
+# [[search.sources]]
+# name = "Prowlarr"
+# url = "http://127.0.0.1:9696/1/api"
+# apikey = "..."
+
+[metadata]
+# Posters, descriptions and episode names for shows come from TVmaze (free,
+# no key needed). Turn off to keep CouchCast fully offline.
+enabled = true
+# Optional: a free TMDB API key (themoviedb.org > Settings > API) adds
+# posters and descriptions for movies too.
+tmdb_api_key = ""

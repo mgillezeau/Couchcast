@@ -1,0 +1,717 @@
+import { api, artStyle, connect, esc, fmtBytes, fmtTime, statusText } from "/static/common.js";
+
+// ---------------------------------------------------------------- icons
+const svg = (d, extra = "") => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
+const I = {
+  home: svg('<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>'),
+  library: svg('<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>'),
+  download: svg('<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  back: svg('<path d="M15 18l-6-6 6-6"/>'),
+  more: svg('<circle cx="5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/>'),
+  play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>',
+  check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 'stroke-width="3"'),
+  restart: svg('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>'),
+  eye: svg('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
+  eyeOff: svg('<path d="M3 3l18 18"/><path d="M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.1 3.9M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7c1.7 0 3.2-.5 4.5-1.2"/>'),
+  trash: svg('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>'),
+  search: svg('<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>'),
+  rew: svg('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><text x="12" y="15.5" font-size="7" text-anchor="middle" fill="currentColor" stroke="none" font-weight="800">10</text>'),
+  fwd: svg('<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/><text x="12" y="15.5" font-size="7" text-anchor="middle" fill="currentColor" stroke="none" font-weight="800">30</text>'),
+  vol: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/>'),
+  stop: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
+  cc: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 10.5a2 2 0 1 0 0 3M17 10.5a2 2 0 1 0 0 3"/>'),
+};
+
+// ---------------------------------------------------------------- state
+const $ = (id) => document.getElementById(id);
+let S = null;                 // latest server state
+const details = {};           // "show:id" -> full details (summaries)
+const seasonPick = {};        // show id -> season number
+let libSeg = sessionStorage.getItem("libSeg") || "shows";
+let lastToast = 0;
+let sheetKind = null;
+let seeking = false, volDrag = false;
+const scrollMemo = {};
+let lastRoute = null;
+
+// ---------------------------------------------------------------- helpers
+const cat = () => S?.catalog || { shows: [], movies: [], continue: [], recent: [] };
+const findShow = (id) => cat().shows.find((s) => s.id === id);
+const findMovie = (id) => cat().movies.find((m) => m.id === id);
+const pct = (a, b) => (b ? Math.max(0, Math.min(100, (a / b) * 100)) : 0);
+
+function left(pos, dur) {
+  const s = Math.max(0, (dur || 0) - (pos || 0));
+  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  return h ? `${h}h ${m}m left` : `${Math.max(1, m)}m left`;
+}
+const fmtDate = (d) => (d ? new Date(d + "T00:00").toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }) : "");
+
+function art(cls, src, key, label, extra = "") {
+  return `<div class="art ${cls}" style="${artStyle(key || label || "x")}">
+    <div class="ph">${esc(label || "")}</div>
+    ${src ? `<img src="${esc(src)}" alt="" loading="lazy" onerror="this.remove()">` : ""}${extra}</div>`;
+}
+const progBar = (p) => (p > 0 ? `<div class="prog"><i style="width:${p}%"></i></div>` : "");
+
+async function run(fn) {
+  try { return await fn(); } catch (e) { toast(e.message); }
+}
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.classList.remove("hidden");
+  clearTimeout(t._h);
+  t._h = setTimeout(() => t.classList.add("hidden"), 2600);
+}
+const player = (action, value, extra = {}) => run(() => api(`/api/player/${action}`, { value, ...extra }));
+
+function play(fid, fromStart = false) {
+  const [hash, index] = splitId(fid);
+  return run(async () => {
+    await api("/api/play", { hash, index, from_start: fromStart });
+    toast("Playing on TV");
+  });
+}
+function splitId(fid) {
+  const i = fid.lastIndexOf(":");
+  return [fid.slice(0, i), +fid.slice(i + 1)];
+}
+
+// ---------------------------------------------------------------- router
+function route() {
+  const h = location.hash.replace(/^#\/?/, "");
+  const [name, ...rest] = h.split("/");
+  return { name: name || "home", id: rest.length ? decodeURIComponent(rest.join("/")) : null, key: h || "home" };
+}
+window.addEventListener("hashchange", () => {
+  if (lastRoute) scrollMemo[lastRoute] = window.scrollY;
+  closeSheet();
+  render(true);
+  const r = route();
+  window.scrollTo(0, scrollMemo[r.key] || 0);
+});
+window.addEventListener("scroll", () => {
+  $("appbar").classList.toggle("scrolled", window.scrollY > 180);
+}, { passive: true });
+
+// ---------------------------------------------------------------- chrome
+function renderChrome(r) {
+  const detail = r.name === "show" || r.name === "movie" || r.name === "title";
+  const bar = $("appbar");
+  bar.classList.toggle("over", detail);
+  $("back").classList.toggle("hidden", !detail);
+  let title = "";
+  if (r.name === "home") title = `<span class="brand">Couch<span>Cast</span></span>`;
+  else if (r.name === "library") title = "Library";
+  else if (r.name === "downloads") title = "Downloads";
+  else if (r.name === "search") title = "Search";
+  else if (r.name === "title") title = `<span class="over-title">${esc(titleCache[r.id]?.title || "")}</span>`;
+  else if (detail) {
+    const it = r.name === "show" ? findShow(r.id) : findMovie(r.id);
+    title = `<span class="over-title">${esc(it?.title || "")}</span>`;
+  }
+  if ($("title").innerHTML !== title) $("title").innerHTML = title;
+
+  const active = r.name === "title" ? "search" : detail ? "library" : r.name;
+  const dl = (S?.items || []).filter((i) => i.progress < 1 && !i.missing).length;
+  $("tabs").querySelectorAll("a").forEach((a) => {
+    a.classList.toggle("on", a.dataset.tab === active);
+    if (a.dataset.tab === "downloads") {
+      const c = a.querySelector(".count");
+      if (dl && !c) a.insertAdjacentHTML("beforeend", `<span class="count">${dl}</span>`);
+      else if (dl) c.textContent = dl;
+      else if (c) c.remove();
+    }
+  });
+
+  const err = S?.error || (S && !S.player.available ? "mpv wasn't found on the PC. Install it or set player.mpv_path." : "");
+  $("error").textContent = err;
+  $("error").classList.toggle("hidden", !err);
+}
+
+function setView(html) {
+  const v = $("view");
+  if (v._html === html) return;
+  const rails = {};
+  v.querySelectorAll("[data-rail]").forEach((el) => (rails[el.dataset.rail] = el.scrollLeft));
+  v.innerHTML = html;
+  v._html = html;
+  v.querySelectorAll("[data-rail]").forEach((el) => { if (rails[el.dataset.rail]) el.scrollLeft = rails[el.dataset.rail]; });
+}
+
+// ---------------------------------------------------------------- views
+function posterCard(it) {
+  let tag = "";
+  if (it.kind === "show") {
+    if (it.unwatched === 0 && it.episodes.length) tag = `<span class="tag done">${I.check}</span>`;
+    else if (it.unwatched) tag = `<span class="tag">${it.unwatched}</span>`;
+    if (it.downloading) tag += `<span class="tag dl">↓ ${it.downloading}</span>`;
+  } else {
+    if (it.watched) tag = `<span class="tag done">${I.check}</span>`;
+    if (it.progress < 1) tag += `<span class="tag dl">↓ ${Math.floor(it.progress * 100)}%</span>`;
+  }
+  const p = it.kind === "movie" && !it.watched ? pct(it.position, it.duration) : 0;
+  const sub = it.kind === "show"
+    ? `${it.seasons.length > 1 ? `${it.seasons.length} seasons` : `${it.episodes.length} episode${it.episodes.length === 1 ? "" : "s"}`}`
+    : it.year || "";
+  return `<a class="card-p" href="#/${it.kind}/${encodeURIComponent(it.id)}">
+    ${art("poster", it.poster, it.id, it.title, tag + progBar(p))}
+    <div class="t">${esc(it.title)}</div><div class="s">${esc(sub)}</div></a>`;
+}
+
+function continueCard(c) {
+  if (c.kind === "show") {
+    const s = findShow(c.id);
+    const n = s?.next;
+    if (!n) return "";
+    const resuming = n.position > 15;
+    const sub = resuming ? `${n.code} · ${left(n.position, n.duration)}` : `Up next · ${n.code}`;
+    const attrs = n.ready ? `data-play="${n.id}"` : `data-go="#/show/${encodeURIComponent(s.id)}"`;
+    return `<button class="card-cw" ${attrs} style="text-align:left">
+      ${art("wide", n.still || s.poster, s.id, `${s.title}`, `<span class="playglyph">${n.ready ? I.play.replace("<svg", '<svg width="18" height="18"') : "↓"}</span>${progBar(resuming ? pct(n.position, n.duration) : 0)}`)}
+      <div class="meta"><div class="t">${esc(s.title)}</div><div class="s">${esc(sub)}${n.ready ? "" : " · downloading"}</div></div></button>`;
+  }
+  const m = findMovie(c.id);
+  if (!m) return "";
+  return `<button class="card-cw" ${m.ready ? `data-play="${m.id}"` : ""} style="text-align:left">
+    ${art("wide", m.backdrop || m.poster, m.id, m.title, `<span class="playglyph">${I.play.replace("<svg", '<svg width="18" height="18"')}</span>${progBar(pct(m.position, m.duration))}`)}
+    <div class="meta"><div class="t">${esc(m.title)}</div><div class="s">${left(m.position, m.duration)}</div></div></button>`;
+}
+
+function homeView() {
+  const c = cat();
+  const active = (S.items || []).filter((i) => i.progress < 1 && !i.missing);
+  if (!c.shows.length && !c.movies.length && !active.length) {
+    return `<div class="empty-state"><div class="big">Nothing to watch yet</div>
+      Add a magnet link and it'll start on the TV as soon as it's ready.<br>
+      <button class="btn primary" data-open-add>Add something</button></div>`;
+  }
+  let html = "";
+  const cw = c.continue.map(continueCard).filter(Boolean);
+  if (cw.length) html += section("Continue Watching", `<div class="rail" data-rail="cw">${cw.join("")}</div>`);
+  if (active.length) {
+    html += section("Downloading", `<div class="list">${active.slice(0, 3).map(dlRow).join("")}</div>`, active.length > 3 ? `<a href="#/downloads">See all</a>` : "");
+  }
+  const recent = c.recent.map((r) => (r.kind === "show" ? findShow(r.id) : findMovie(r.id))).filter(Boolean);
+  if (recent.length) html += section("Recently Added", `<div class="rail" data-rail="recent">${recent.map(posterCard).join("")}</div>`);
+  if (c.shows.length) html += section("TV Shows", `<div class="rail" data-rail="shows">${c.shows.map(posterCard).join("")}</div>`, `<a href="#/library" data-seg-link="shows">See all</a>`);
+  if (c.movies.length) html += section("Movies", `<div class="rail" data-rail="movies">${c.movies.map(posterCard).join("")}</div>`, `<a href="#/library" data-seg-link="movies">See all</a>`);
+  return html;
+}
+const section = (title, body, link = "") =>
+  `<section class="section"><div class="section-head"><h2>${esc(title)}</h2>${link}</div>${body}</section>`;
+
+function libraryView() {
+  const c = cat();
+  const items = libSeg === "shows" ? c.shows : c.movies;
+  return `<div class="seg"><button class="${libSeg === "shows" ? "on" : ""}" data-seg="shows">TV Shows · ${c.shows.length}</button>
+    <button class="${libSeg === "movies" ? "on" : ""}" data-seg="movies">Movies · ${c.movies.length}</button></div>
+    ${items.length ? `<div class="grid">${items.map(posterCard).join("")}</div>`
+      : `<div class="empty-state">No ${libSeg === "shows" ? "shows" : "movies"} yet.</div>`}`;
+}
+
+function heroBlock(it, facts) {
+  const bg = it.backdrop || it.poster;
+  const blur = !it.backdrop || it.kind === "show"; // TVmaze only has portrait art
+  return `<div class="hero">
+    ${bg ? `<div class="bg ${blur ? "blur" : ""}" style="background-image:url('${esc(bg)}')"></div>` : `<div class="bg" style="${artStyle(it.id)}"></div>`}
+    <div class="inner">${art("poster", it.poster, it.id, it.title)}
+      <div><h1>${esc(it.title)}</h1><div class="facts">${facts.filter(Boolean).map((f) => `<span>${f}</span>`).join("")}</div></div>
+    </div></div>`;
+}
+
+function showView(id) {
+  const s = findShow(id);
+  if (!s) return `<div class="empty-state" style="padding-top:120px"><div class="big">Not in your library</div><a class="link" href="#/library">Back to library</a></div>`;
+  ensureDetails("show", id, s.episodes.length);
+  const d = details[`show:${id}`];
+  const n = s.next;
+  let btn;
+  if (!n) btn = `<button class="btn-play" data-play="${s.episodes[0].id}" data-from-start>${I.restart.replace("<svg", '<svg width="20" height="20"')} Watch again</button>`;
+  else if (!n.ready) btn = `<button class="btn-play" disabled>Downloading ${n.code}…</button>`;
+  else if (n.position > 15) btn = `<button class="btn-play" data-play="${n.id}">${I.play.replace("<svg", '<svg width="20" height="20"')} Resume ${n.code} <small>· ${left(n.position, n.duration)}</small></button>`;
+  else btn = `<button class="btn-play" data-play="${n.id}">${I.play.replace("<svg", '<svg width="20" height="20"')} ${s.last_played ? "Play" : "Start"} ${n.code}</button>`;
+
+  const season = seasonPick[id] ?? n?.season ?? s.seasons[0];
+  const eps = s.episodes.filter((e) => e.season === season);
+  const watchedN = eps.filter((e) => e.watched).length;
+  const facts = [
+    s.year,
+    s.seasons.length > 1 ? `${s.seasons.length} seasons` : `${s.episodes.length} episode${s.episodes.length === 1 ? "" : "s"}`,
+    s.rating ? `<span class="star">★</span> ${s.rating}` : "",
+    s.genres.slice(0, 2).join(", "),
+  ];
+  return `${heroBlock(s, facts)}
+    <div class="actions">${btn}<button class="btn-ghost" data-show-menu="${esc(id)}" aria-label="More">${I.more}</button></div>
+    ${n && n.title && n.ready ? `<div class="next-note">${n.position > 15 ? "Continue" : "Next"}: ${esc(n.title)}</div>` : ""}
+    ${d?.summary ? `<div class="summary clamp" data-toggle-clamp>${esc(d.summary)}</div>` : ""}
+    ${s.seasons.length > 1 ? `<div class="seasons">${s.seasons.map((x) => `<button class="chip ${x === season ? "on" : ""}" data-season="${x}" data-show="${esc(id)}">Season ${x}</button>`).join("")}</div>` : `<div style="height:14px"></div>`}
+    <div class="season-tools"><span>${s.seasons.length > 1 ? `Season ${season} · ` : ""}${eps.length} episode${eps.length === 1 ? "" : "s"} · ${watchedN} watched</span>
+      <button class="link" data-mark-season="${esc(id)}" data-watched="${watchedN === eps.length ? "0" : "1"}">${watchedN === eps.length ? "Mark unwatched" : "Mark all watched"}</button></div>
+    ${eps.map(epRow).join("")}`;
+}
+
+function epRow(e) {
+  const p = e.watched ? 0 : pct(e.position, e.duration);
+  let state = "";
+  if (e.progress < 1) state = e.ready ? `<div class="state ready">Ready · ${Math.floor(e.progress * 100)}% downloaded</div>`
+    : `<div class="state dl">Downloading ${Math.floor(e.progress * 100)}%</div>`;
+  const facts = [e.code, e.runtime ? `${e.runtime}m` : "", e.position > 15 && !e.watched ? left(e.position, e.duration) : fmtDate(e.airdate)].filter(Boolean).join(" · ");
+  return `<button class="ep ${e.watched ? "watched" : ""}" data-ep="${e.id}">
+    ${art("wide", e.still, e.id, e.code, (e.watched ? `<span class="check">${I.check}</span>` : "") + progBar(p))}
+    <div class="meta"><div class="t">${e.episode}. ${esc(e.title)}</div><div class="s">${esc(facts)}</div>${state}</div></button>`;
+}
+
+function movieView(id) {
+  const m = findMovie(id);
+  if (!m) return `<div class="empty-state" style="padding-top:120px"><div class="big">Not in your library</div><a class="link" href="#/library">Back to library</a></div>`;
+  ensureDetails("movie", id, 1);
+  const d = details[`movie:${id}`];
+  const resuming = m.position > 15 && !m.watched;
+  const btn = !m.ready ? `<button class="btn-play" disabled>Downloading ${Math.floor(m.progress * 100)}%…</button>`
+    : `<button class="btn-play" data-play="${m.id}">${I.play.replace("<svg", '<svg width="20" height="20"')} ${resuming ? `Resume <small>· ${left(m.position, m.duration)}</small>` : m.watched ? "Watch again" : "Play"}</button>`;
+  const facts = [m.year, m.rating ? `<span class="star">★</span> ${Number(m.rating).toFixed(1)}` : "", fmtBytes(m.size),
+    m.watched ? `<span style="color:var(--good)">Watched</span>` : ""];
+  return `${heroBlock(m, facts)}
+    <div class="actions">${btn}<button class="btn-ghost" data-movie-menu="${esc(id)}" aria-label="More">${I.more}</button></div>
+    ${d?.summary ? `<div class="summary clamp" data-toggle-clamp>${esc(d.summary)}</div>` : ""}
+    ${m.progress < 1 ? `<div class="list" style="margin-top:16px">${(S.items || []).filter((i) => i.hash === m.hash).map(dlRow).join("")}</div>` : ""}`;
+}
+
+function dlRow(i) {
+  const f = i.files.find((x) => x.index === i.default_file) || i.files[0];
+  const ready = f && f.ready;
+  let sub = esc(statusText(i));
+  if (i.progress < 1 && ready) sub = `<span class="badge good">READY</span> ` + sub;
+  const bar = i.progress < 1 ? `<div class="bar"><i class="buf" style="width:${f ? pct(f.buffered, f.size) : 0}%"></i><i style="width:${i.progress * 100}%"></i></div>` : "";
+  return `<div class="row"><div class="meta"><div class="t">${esc(i.name)}${i.autoplay ? ' <span class="badge">AUTOPLAY</span>' : ""}</div>
+    <div class="s">${sub}</div>${bar}</div>
+    <button class="round" data-dl-menu="${i.hash}" aria-label="Options">${I.more}</button></div>`;
+}
+
+function downloadsView() {
+  const items = S.items || [];
+  const active = items.filter((i) => i.progress < 1 && !i.missing);
+  const done = items.filter((i) => i.progress >= 1 || i.missing);
+  return `<div style="padding:8px 16px 0"><button class="btn primary" style="width:100%;padding:13px" data-open-add>${"Add a magnet link"}</button></div>
+    ${active.length ? section("Downloading", `<div class="list">${active.map(dlRow).join("")}</div>`) : ""}
+    ${done.length ? section("Finished", `<div class="list">${done.map(dlRow).join("")}</div>`) : ""}
+    ${!items.length ? `<div class="empty-state">No downloads.</div>` : ""}
+    <div class="pad muted" style="font-size:12px;margin-top:18px">Saving to ${esc(S.download_dir)}</div>`;
+}
+
+// ---------------------------------------------------------------- details (long text)
+const fetching = new Set();
+function ensureDetails(kind, id, count) {
+  const k = `${kind}:${id}`;
+  const d = details[k];
+  if ((d && d._count === count && d._matched === (kind === "show" ? findShow(id) : findMovie(id))?.matched) || fetching.has(k)) return;
+  fetching.add(k);
+  api(`/api/library/${kind}/${encodeURIComponent(id)}`).then((x) => {
+    x._count = count;
+    x._matched = x.matched;
+    details[k] = x;
+    render(true);
+  }).catch(() => {}).finally(() => fetching.delete(k));
+}
+
+// ---------------------------------------------------------------- sheets
+function openSheet(html, kind) {
+  sheetKind = kind;
+  const sh = $("sheet");
+  sh.innerHTML = `<div class="grab"></div>${html}`;
+  sh.classList.remove("hidden");
+  $("scrim").classList.remove("hidden");
+  requestAnimationFrame(() => { sh.classList.add("open"); $("scrim").classList.add("open"); });
+}
+function closeSheet() {
+  if (!sheetKind) return;
+  sheetKind = null;
+  const sh = $("sheet");
+  sh.classList.remove("open");
+  $("scrim").classList.remove("open");
+  setTimeout(() => { if (!sheetKind) { sh.classList.add("hidden"); $("scrim").classList.add("hidden"); } }, 250);
+}
+$("scrim").onclick = closeSheet;
+
+const opt = (attrs, icon, label, cls = "") => `<button class="opt ${cls}" ${attrs}>${icon}${esc(label)}</button>`;
+
+function episodeSheet(fid) {
+  const s = cat().shows.find((x) => x.episodes.some((e) => e.id === fid));
+  const e = s?.episodes.find((x) => x.id === fid);
+  if (!e) return;
+  const sum = details[`show:${s.id}`]?.episodes?.find((x) => x.id === fid)?.summary;
+  const resuming = e.position > 15 && !e.watched;
+  openSheet(`
+    <div class="ep-hero">${art("wide", e.still, e.id, e.code, progBar(e.watched ? 0 : pct(e.position, e.duration)))}</div>
+    <h3>${e.episode}. ${esc(e.title)}</h3>
+    <div class="ep-facts">${[s.title, e.code, e.runtime ? `${e.runtime} min` : "", fmtDate(e.airdate)].filter(Boolean).map(esc).join(" · ")}</div>
+    ${sum ? `<div class="ep-sum">${esc(sum)}</div>` : ""}
+    ${e.ready ? opt(`data-play="${e.id}"`, I.play, resuming ? `Resume from ${fmtTime(e.position)}` : "Play") : opt("disabled", I.download, `Downloading… ${Math.floor(e.progress * 100)}%`)}
+    ${e.ready && resuming ? opt(`data-play="${e.id}" data-from-start`, I.restart, "Play from the beginning") : ""}
+    ${opt(`data-mark="${e.id}" data-watched="${e.watched ? 0 : 1}"`, e.watched ? I.eyeOff : I.eye, e.watched ? "Mark as unwatched" : "Mark as watched")}
+  `, "episode");
+}
+
+function showMenu(id) {
+  const s = findShow(id);
+  if (!s) return;
+  openSheet(`<h3>${esc(s.title)}</h3>
+    ${opt(`data-mark-all="${esc(id)}" data-watched="1"`, I.eye, "Mark show as watched")}
+    ${opt(`data-mark-all="${esc(id)}" data-watched="0"`, I.eyeOff, "Mark show as unwatched")}
+    ${S.metadata_enabled ? opt(`data-fix="${esc(s.meta_key)}" data-fix-name="${esc(s.parsed_title)}"`, I.search, s.matched ? "Wrong show? Fix match" : "Find artwork…") : ""}
+    ${opt(`data-delete="${s.hashes.join(",")}" data-name="${esc(s.title)}"`, I.trash, "Delete show and files", "danger")}`, "menu");
+}
+
+function movieMenu(id) {
+  const m = findMovie(id);
+  if (!m) return;
+  openSheet(`<h3>${esc(m.title)}</h3>
+    ${m.ready && m.position > 15 ? opt(`data-play="${m.id}" data-from-start`, I.restart, "Play from the beginning") : ""}
+    ${opt(`data-mark="${m.id}" data-watched="${m.watched ? 0 : 1}"`, m.watched ? I.eyeOff : I.eye, m.watched ? "Mark as unwatched" : "Mark as watched")}
+    ${S.metadata_enabled ? opt(`data-fix="${esc(m.meta_key)}" data-fix-name="${esc(m.parsed_title)}"`, I.search, m.matched ? "Wrong movie? Fix match" : "Find artwork…") : ""}
+    ${opt(`data-delete="${m.hash}" data-name="${esc(m.title)}"`, I.trash, "Delete movie and file", "danger")}`, "menu");
+}
+
+function dlMenu(hash) {
+  const i = (S.items || []).find((x) => x.hash === hash);
+  if (!i) return;
+  const f = i.files.find((x) => x.index === i.default_file);
+  openSheet(`<h3>${esc(i.name)}</h3>
+    ${f && f.ready ? opt(`data-play="${hash}:${f.index}"`, I.play, "Play") : ""}
+    ${opt(`data-remove-keep="${hash}"`, I.eyeOff, "Remove from CouchCast (keep files)")}
+    ${opt(`data-delete="${hash}" data-name="${esc(i.name)}"`, I.trash, "Delete download and files", "danger")}`, "menu");
+}
+
+function addSheet() {
+  openSheet(`<h3>Add a magnet link</h3>
+    <form class="field" id="add-form" autocomplete="off">
+      <input id="add-input" placeholder="magnet:?xt=… or a .torrent link" enterkeyhint="go">
+      <button class="btn primary" id="add-btn">Add</button>
+    </form>
+    <label class="toggle"><input type="checkbox" id="autoplay" ${autoplayPref() ? "checked" : ""}> Play on TV as soon as it's ready</label>
+    <div class="pad muted" style="font-size:13px;margin-top:14px">Looking for something to watch? <a class="link" href="#/search">Search</a></div>`, "add");
+  const input = $("add-input");
+  setTimeout(() => input.focus(), 260);
+  $("autoplay").onchange = (e) => { try { localStorage.setItem("autoplay", e.target.checked ? "1" : "0"); } catch {} };
+  $("add-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const v = input.value.trim();
+    if (!v) return;
+    if (!(v.startsWith("magnet:") || /^https?:\/\//.test(v))) {
+      closeSheet();
+      location.hash = `#/search/${encodeURIComponent(v)}`;
+      return;
+    }
+    $("add-btn").disabled = true;
+    const ok = await run(async () => { await api("/api/add", { source: v, autoplay: $("autoplay").checked }); return true; });
+    if (ok) {
+      toast($("autoplay").checked ? "Added. It'll start on the TV when ready" : "Added");
+      closeSheet();
+    } else if ($("add-btn")) $("add-btn").disabled = false;
+  };
+}
+function autoplayPref() {
+  try { return localStorage.getItem("autoplay") !== "0"; } catch { return true; }
+}
+
+// ---------------------------------------------------------------- search
+const searchCache = {};   // query -> response
+const titleCache = {};    // title id -> ranked title
+const showAll = new Set();
+const EXAMPLES = ["Night of the Living Dead", "Charlie Chaplin", "Popeye", "His Girl Friday", "Nosferatu", "Film noir"];
+
+function searchView(q) {
+  const box = `<form class="field" id="search-form" autocomplete="off" style="padding-top:4px">
+      <input id="search-input" type="search" placeholder="Movies, shows, cartoons…" value="${esc(q || "")}" enterkeyhint="search">
+    </form>`;
+  if (!q) {
+    return `${box}<div class="pad muted" style="margin:18px 0 10px;font-size:14px">Searching ${esc((S.search_sources || []).join(", ") || "nothing yet")}</div>
+      <div class="pad" style="display:flex;flex-wrap:wrap;gap:8px">${EXAMPLES.map((x) => `<a class="chip" href="#/search/${encodeURIComponent(x)}">${esc(x)}</a>`).join("")}</div>
+      ${(S.search_sources || []).length === 1 && S.search_sources[0] === "Internet Archive"
+        ? `<div class="pad muted" style="font-size:12.5px;margin-top:22px;line-height:1.5">The Internet Archive has public-domain and freely licensed films, classic TV and cartoons. You can add your own sources in config.toml.</div>` : ""}`;
+  }
+  const res = searchCache[q];
+  if (!res) {
+    loadSearch(q);
+    return `${box}<div class="empty" style="padding-top:40px">Searching…</div>`;
+  }
+  if (res.error) return `${box}<div class="empty">${esc(res.error)}</div>`;
+  let html = box;
+  for (const sec of res.sections) {
+    html += section(sec.source, sec.titles.map((t) => `
+      <a class="ep" href="#/title/${encodeURIComponent(t.id)}" style="color:inherit;text-decoration:none">
+        ${art("wide", t.art, t.id, t.title)}
+        <div class="meta"><div class="t">${esc(t.title)}</div>
+          <div class="s">${[t.year, t.subtitle].filter(Boolean).map(esc).join(" · ")}</div></div></a>`).join(""));
+  }
+  if (!res.sections.length) html += `<div class="empty">Nothing found for “${esc(q)}”.</div>`;
+  for (const e of res.errors || []) html += `<div class="pad muted" style="font-size:12px">⚠ ${esc(e)}</div>`;
+  return html;
+}
+
+const loading = new Set();
+function loadSearch(q) {
+  if (loading.has("s:" + q)) return;
+  loading.add("s:" + q);
+  api(`/api/search?q=${encodeURIComponent(q)}`)
+    .then((r) => (searchCache[q] = r))
+    .catch((e) => (searchCache[q] = { error: e.message }))
+    .finally(() => { loading.delete("s:" + q); render(true); });
+}
+function loadTitle(id) {
+  if (loading.has("t:" + id)) return;
+  loading.add("t:" + id);
+  api(`/api/title/${encodeURIComponent(id)}`)
+    .then((r) => (titleCache[id] = r))
+    .catch((e) => (titleCache[id] = { error: e.message }))
+    .finally(() => { loading.delete("t:" + id); render(true); });
+}
+
+const avail = (r) => (r.webseed ? "Always available" : `${r.seeders} seed${r.seeders === 1 ? "" : "s"}`);
+const TAGS = { recommended: "★ Recommended", faster: "Faster to start", best: "Best quality" };
+
+function pickCard(t, r, i) {
+  const big = r.tag === "recommended";
+  return `<div class="pick ${big ? "rec" : ""}">
+    <div class="pick-tag">${TAGS[r.tag]}</div>
+    <div class="pick-q">${esc(r.quality)} · ${fmtBytes(r.size)}</div>
+    <div class="pick-why ${r.smooth ? "" : "warn"}">${esc(r.why)}</div>
+    <div class="pick-src">${esc(avail(r))} · ${esc(r.name)}</div>
+    <div class="pick-btns">
+      <button class="btn ${big ? "primary" : ""}" data-get="${i}" data-auto="1">${I.play.replace("<svg", '<svg width="16" height="16" style="vertical-align:-3px"')} Watch now</button>
+      ${big ? `<button class="btn" data-get="${i}" data-auto="0">Download for later</button>` : ""}
+    </div></div>`;
+}
+
+function titleView(id) {
+  const t = titleCache[id];
+  if (!t) { loadTitle(id); return `<div class="empty-state" style="padding-top:140px">Finding the best version…</div>`; }
+  if (t.error) return `<div class="empty-state" style="padding-top:140px"><div class="big">Couldn't load this</div>${esc(t.error)}</div>`;
+  const rels = t.releases;
+  const tagged = rels.filter((r) => r.tag);
+  const facts = [t.year, t.source, `${rels.length} version${rels.length === 1 ? "" : "s"}`];
+  const speed = t.speed ? `${(t.speed / 1e6).toFixed(1)} MB/s` : "";
+  let html = `<div class="hero">
+      ${t.art ? `<div class="bg blur" style="background-image:url('${esc(t.art)}')"></div>` : `<div class="bg" style="${artStyle(id)}"></div>`}
+      <div class="inner" style="flex-direction:column;align-items:flex-start">
+        ${t.art ? `<div style="width:100%;max-width:340px">${art("wide", t.art, id, t.title)}</div>` : ""}
+        <div><h1>${esc(t.title)}</h1><div class="facts">${facts.filter(Boolean).map((f) => `<span>${esc(f)}</span>`).join("")}</div></div>
+      </div></div>`;
+  if (t.summary) html += `<div class="summary clamp" data-toggle-clamp style="margin-top:12px">${esc(t.summary)}</div>`;
+  html += `<div class="picks">${tagged.map((r) => pickCard(t, r, rels.indexOf(r))).join("") ||
+    `<div class="empty">None of these can be downloaded right now.</div>`}</div>`;
+  const open = showAll.has(id);
+  html += `<button class="link pad" data-all="${esc(id)}" style="margin:6px 0 4px">${open ? "Hide" : "Show"} all ${rels.length} versions</button>`;
+  if (open) {
+    html += `<div class="list">${rels.map((r, i) => `<div class="row">
+        <div class="meta"><div class="t">${esc(r.quality)} · ${fmtBytes(r.size)}${r.tag ? ` <span class="badge good">${esc(TAGS[r.tag].replace("★ ", ""))}</span>` : ""}</div>
+          <div class="s">${esc(avail(r))} · ${esc(r.why)}</div>
+          <div class="s" style="font-size:11.5px;word-break:break-all">${esc(r.name)}</div></div>
+        <button class="btn" data-get="${i}" data-auto="1" ${r.junk || !r.expected_speed ? "disabled" : ""}>Get</button></div>`).join("")}</div>`;
+  }
+  html += `<div class="pad muted" style="font-size:12px;margin-top:16px;line-height:1.5">
+    Estimates use ${t.speed_measured ? `your measured download speed (~${speed})` : `an assumed ~${speed} until CouchCast has measured your connection`}.
+    ${t.page ? `<br><a class="link" href="${esc(t.page)}" target="_blank" rel="noopener">View on the Internet Archive</a>` : ""}</div>`;
+  return html;
+}
+
+async function getRelease(btn) {
+  const r = route();
+  const t = titleCache[r.id];
+  const rel = t?.releases[+btn.dataset.get];
+  if (!rel) return;
+  const auto = btn.dataset.auto === "1";
+  btn.disabled = true;
+  const ok = await run(async () => {
+    await api("/api/add", { source: rel.link, files: rel.files || null, direct: rel.direct || null,
+                            autoplay: auto, title: t.title, year: t.year });
+    return true;
+  });
+  btn.disabled = false;
+  if (!ok) return;
+  if (auto) {
+    toast(rel.start_secs ? `Starting. It'll play on the TV in about ${Math.max(10, Math.round(rel.start_secs / 5) * 5)} s` : "Starting…");
+    location.hash = "#/";
+  } else {
+    toast("Downloading. It'll be in your library");
+  }
+}
+
+// ---------------------------------------------------------------- remote
+function remoteSheet() {
+  const p = S.player;
+  if (!p.playing) return;
+  const c = p.current || {};
+  openSheet(`<div class="remote">
+      ${art("wide", c.art || c.poster, c.item_id || c.title, c.show || c.title)}
+      <div class="t" id="r-title"></div><div class="s" id="r-sub"></div>
+      <input type="range" class="seek" id="r-seek" min="0" max="100" value="0">
+      <div class="times"><span id="r-pos"></span><span id="r-dur"></span></div>
+      <div class="controls">
+        <button data-act="seek" data-v="-10" aria-label="Back 10 seconds">${I.rew}</button>
+        <button class="big" data-act="toggle" id="r-toggle" aria-label="Play or pause"></button>
+        <button data-act="seek" data-v="30" aria-label="Forward 30 seconds">${I.fwd}</button>
+      </div>
+      <div class="vol">${I.vol}<input type="range" id="r-vol" min="0" max="130" step="5" aria-label="Volume"></div>
+      <div class="row2"><button class="btn" data-tracks>${"Audio & subtitles"}</button><button class="btn" data-act="stop">Stop</button></div>
+    </div>`, "remote");
+  const seek = $("r-seek"), vol = $("r-vol");
+  seek.oninput = () => { seeking = true; $("r-pos").textContent = fmtTime(+seek.value); };
+  seek.onchange = () => { player("seek_abs", +seek.value); setTimeout(() => (seeking = false), 900); };
+  vol.oninput = () => { volDrag = true; player("volume", +vol.value); };
+  vol.onchange = () => setTimeout(() => (volDrag = false), 900);
+  updateRemote();
+}
+
+function updateRemote() {
+  if (sheetKind !== "remote") return;
+  const p = S.player;
+  if (!p.playing) return closeSheet();
+  const c = p.current || {};
+  $("r-title").textContent = c.show || c.title || "";
+  $("r-sub").innerHTML = esc(c.subtitle || "") + (p.buffering ? `<span class="buffering">BUFFERING</span>` : "");
+  $("r-toggle").innerHTML = p.paused ? I.play : I.pause;
+  if (!seeking) {
+    $("r-seek").max = Math.max(1, Math.floor(p.duration || 0));
+    $("r-seek").value = Math.floor(p.position || 0);
+    $("r-pos").textContent = fmtTime(p.position);
+  }
+  $("r-dur").textContent = fmtTime(p.duration);
+  if (!volDrag && p.volume != null) $("r-vol").value = p.volume;
+}
+
+function tracksSheet() {
+  const tracks = S.player.tracks || [];
+  const group = (type, label) => {
+    const list = tracks.filter((t) => t.type === type);
+    const off = type === "sub" ? `<button class="opt ${list.some((t) => t.selected) ? "" : "sel"}" data-track="sub" data-id="">Off</button>` : "";
+    return `<h3>${label}</h3>${off}${list.map((t) => `<button class="opt ${t.selected ? "sel" : ""}" data-track="${type}" data-id="${t.id}">
+      ${esc(t.title || t.lang || `Track ${t.id}`)}${t.title && t.lang ? ` <span class="muted">(${esc(t.lang)})</span>` : ""}</button>`).join("") || '<div class="empty">None</div>'}`;
+  };
+  openSheet(group("audio", "Audio") + group("sub", "Subtitles"), "tracks");
+}
+
+function renderMini() {
+  const p = S.player;
+  const show = p && p.playing;
+  document.body.classList.toggle("has-mini", !!show);
+  $("mini").classList.toggle("hidden", !show);
+  if (!show) return;
+  const c = p.current || {};
+  const html = `${art("", c.art || c.poster, c.item_id || c.title, "")}
+    <div class="meta"><div class="t">${esc(c.show || c.title || "")}</div>
+      <div class="s">${esc(c.subtitle || "")}${p.buffering ? `<span class="buffering">BUFFERING</span>` : ""}</div></div>
+    <button data-act="toggle" aria-label="Play or pause">${p.paused ? I.play : I.pause}</button>
+    <div class="line"><i style="width:${pct(p.position, p.duration)}%"></i></div>`;
+  if ($("mini")._html !== html) { $("mini").innerHTML = html; $("mini")._html = html; }
+}
+$("mini").onclick = (e) => { if (!e.target.closest("[data-act]")) remoteSheet(); };
+
+// ---------------------------------------------------------------- actions (event delegation)
+document.addEventListener("click", async (e) => {
+  const g = e.target.closest("[data-get],[data-all]");
+  if (g) {
+    if (g.dataset.all) { showAll.has(g.dataset.all) ? showAll.delete(g.dataset.all) : showAll.add(g.dataset.all); return render(true); }
+    return getRelease(g);
+  }
+  const t = e.target.closest("[data-play],[data-go],[data-ep],[data-season],[data-seg],[data-seg-link],[data-show-menu],[data-movie-menu],[data-dl-menu],[data-mark],[data-mark-all],[data-mark-season],[data-delete],[data-remove-keep],[data-fix],[data-open-add],[data-act],[data-tracks],[data-track],[data-toggle-clamp]");
+  if (!t) return;
+  const d = t.dataset;
+  if (d.play !== undefined) { closeSheet(); return play(d.play, d.fromStart !== undefined); }
+  if (d.go) return (location.hash = d.go);
+  if (d.ep) return episodeSheet(d.ep);
+  if (d.season) { seasonPick[d.show] = +d.season; return render(true); }
+  if (d.seg) { libSeg = d.seg; sessionStorage.setItem("libSeg", libSeg); return render(true); }
+  if (d.segLink) { libSeg = d.segLink; sessionStorage.setItem("libSeg", libSeg); return; }
+  if (d.showMenu) return showMenu(d.showMenu);
+  if (d.movieMenu) return movieMenu(d.movieMenu);
+  if (d.dlMenu) return dlMenu(d.dlMenu);
+  if (d.toggleClamp !== undefined) return t.classList.toggle("clamp");
+  if (d.openAdd !== undefined) return addSheet();
+  if (d.tracks !== undefined) return tracksSheet();
+  if (d.track) { closeSheet(); return player("track", d.id ? +d.id : null, { kind: d.track }); }
+  if (d.act) return player(d.act, d.v ? +d.v : undefined);
+  if (d.mark) {
+    closeSheet();
+    return run(() => api("/api/watched_many", { ids: [d.mark], watched: d.watched === "1" }));
+  }
+  if (d.markAll || d.markSeason) {
+    closeSheet();
+    const s = findShow(d.markAll || d.markSeason);
+    if (!s) return;
+    const season = seasonPick[s.id] ?? s.next?.season ?? s.seasons[0];
+    const eps = d.markSeason ? s.episodes.filter((x) => x.season === season) : s.episodes;
+    return run(() => api("/api/watched_many", { ids: eps.map((x) => x.id), watched: d.watched === "1" }));
+  }
+  if (d.delete) {
+    if (!confirm(`Delete "${d.name}" and its files from the PC?`)) return;
+    closeSheet();
+    await run(() => api("/api/remove_many", { hashes: d.delete.split(","), delete_files: true }));
+    toast("Deleted");
+    if (route().name === "show" || route().name === "movie") history.back();
+    return;
+  }
+  if (d.removeKeep) {
+    closeSheet();
+    return run(() => api("/api/remove_many", { hashes: [d.removeKeep], delete_files: false }));
+  }
+  if (d.fix) {
+    closeSheet();
+    const q = prompt("Search for the right title:", d.fixName || "");
+    if (!q) return;
+    await run(() => api("/api/fix_match", { key: d.fix, query: q }));
+    toast("Looking it up…");
+  }
+});
+document.addEventListener("submit", (e) => {
+  if (e.target.id !== "search-form") return;
+  e.preventDefault();
+  const q = $("search-input").value.trim();
+  if (q) { delete searchCache[q]; location.hash = `#/search/${encodeURIComponent(q)}`; $("search-input").blur(); }
+});
+$("back").onclick = () => (history.length > 1 ? history.back() : (location.hash = "#/library"));
+$("add").onclick = () => S && addSheet();
+
+// ---------------------------------------------------------------- render
+function render(force = false) {
+  if (!S) return;
+  const r = route();
+  if (force) $("view")._html = null;
+  renderChrome(r);
+  renderMini();
+  let html;
+  if (r.name === "search") html = searchView(r.id);
+  else if (r.name === "title") html = titleView(r.id);
+  else if (r.name === "library") html = libraryView();
+  else if (r.name === "downloads") html = downloadsView();
+  else if (r.name === "show") html = showView(r.id);
+  else if (r.name === "movie") html = movieView(r.id);
+  else html = homeView();
+  setView(html);
+  lastRoute = r.key;
+  updateRemote();
+
+  for (const t of S.toasts || []) {
+    if (t.id > lastToast) {
+      if (lastToast) toast(t.text);
+      lastToast = t.id;
+    }
+  }
+  if (!lastToast) lastToast = Math.max(1, ...(S.toasts || []).map((t) => t.id));
+}
+
+// static chrome
+$("back").innerHTML = I.back;
+$("add").innerHTML = I.plus;
+for (const [tab, icon, label] of [["home", I.home, "Home"], ["search", I.search, "Search"], ["library", I.library, "Library"], ["downloads", I.download, "Downloads"]]) {
+  document.querySelector(`[data-tab="${tab}"]`).innerHTML = `${icon}<span>${label}</span>`;
+}
+
+connect((s, ok) => {
+  $("conn").classList.toggle("on", ok);
+  if (s) { S = s; render(); }
+});
