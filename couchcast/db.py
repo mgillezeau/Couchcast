@@ -75,6 +75,9 @@ class DB:
         rows = self._exec("SELECT value FROM settings WHERE key=?", (key,))
         return json.loads(rows[0]["value"]) if rows else default
 
+    def delete_setting(self, key: str) -> None:
+        self._exec("DELETE FROM settings WHERE key=?", (key,))
+
     def set_setting(self, key: str, value) -> None:
         self._exec("INSERT INTO settings (key, value) VALUES (?, ?) "
                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))

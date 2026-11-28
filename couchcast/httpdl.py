@@ -90,6 +90,7 @@ class HttpState(TorrentState):
         self.piece_size = 1  # unused; keeps TorrentState helpers happy
         saved = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
         self.ranges = {i: Ranges(saved.get(str(i))) for i in range(len(files))}
+        self.deleted: set[int] = set(saved.get("deleted", []))
         for i, f in enumerate(files):
             ext = PurePath(f["name"]).suffix.lower()
             kind = "video" if ext in VIDEO_EXT or ext == ".ogv" else "sub" if ext in SUB_EXT else "other"
@@ -105,9 +106,12 @@ class HttpState(TorrentState):
         self._update()
 
     # TorrentState interface -------------------------------------------------
+    def live_files(self) -> list[FileInfo]:
+        return [f for f in self.files if f.index not in self.deleted]
+
     @property
     def complete(self) -> bool:
-        return all(self.ranges[f.index].covers(0, f.size) for f in self.files)
+        return all(self.ranges[f.index].covers(0, f.size) for f in self.live_files())
 
     def disk_path(self, f: FileInfo) -> Path | None:
         p = self.save_dir / f.name
@@ -120,7 +124,17 @@ class HttpState(TorrentState):
         return min(f.size, self.ranges[f.index].contiguous_from(0))
 
     def videos(self) -> list[FileInfo]:
-        return sorted((f for f in self.files if f.kind == "video"), key=lambda f: f.name.lower())
+        return sorted((f for f in self.live_files() if f.kind == "video"), key=lambda f: f.name.lower())
+
+    def delete_file(self, f: FileInfo) -> Path:
+        """Stop fetching one file and forget its data; returns its path."""
+        self.deleted.add(f.index)
+        self.ranges[f.index] = Ranges()
+        if self.want and self.want[0] == f.index:
+            self.want = None
+        self.retarget.set()
+        self._save()
+        return self.save_dir / f.name
 
     def demand(self, f: FileInfo, offset: int) -> None:
         """The player needs bytes we don't have: download from there next."""
@@ -130,8 +144,8 @@ class HttpState(TorrentState):
 
     # bookkeeping --------------------------------------------------------------
     def _update(self) -> None:
-        total = sum(f.size for f in self.files) or 1
-        have = sum(min(self.ranges[f.index].total(), f.size) for f in self.files)
+        total = sum(f.size for f in self.live_files()) or 1
+        have = sum(min(self.ranges[f.index].total(), f.size) for f in self.live_files())
         for f in self.files:
             f.progress = min(1.0, self.ranges[f.index].total() / (f.size or 1))
         now = time.monotonic()
@@ -147,7 +161,9 @@ class HttpState(TorrentState):
 
     def _save(self) -> None:
         self._saved_at = time.monotonic()
-        self.state_file.write_text(json.dumps({str(i): r.spans for i, r in self.ranges.items()}))
+        data = {str(i): r.spans for i, r in self.ranges.items()}
+        data["deleted"] = sorted(self.deleted)
+        self.state_file.write_text(json.dumps(data))
 
     # downloading ------------------------------------------------------------------
     def start(self, client: httpx.AsyncClient) -> None:
@@ -172,7 +188,7 @@ class HttpState(TorrentState):
             if gap:
                 return f, gap[0], gap[1]
             self.want = None
-        for f in self.files:
+        for f in self.live_files():
             if f.kind not in ("video", "sub"):
                 continue
             r = self.ranges[f.index]

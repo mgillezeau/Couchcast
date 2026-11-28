@@ -65,6 +65,13 @@ class TorrentState:
     pieces: list[int] = field(default_factory=list)
     pieces_at: float = 0.0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Pieces shared with a file we deleted. They were complete and verified
+    # when we deleted it, and the other file's bytes in them are untouched,
+    # but the torrent can't re-verify them any more. Count them as present.
+    trusted: set[int] = field(default_factory=set)
+
+    def _have(self, p: int) -> bool:
+        return self.pieces[p] == 2 or p in self.trusted
 
     @property
     def complete(self) -> bool:
@@ -99,7 +106,7 @@ class TorrentState:
         span = self.piece_span(f, start, end)
         if span.stop > len(self.pieces):
             return False
-        return all(self.pieces[p] == 2 for p in span)
+        return all(self._have(p) for p in span)
 
     def buffered(self, f: FileInfo) -> int:
         """Bytes available contiguously from the start of the file."""
@@ -109,7 +116,7 @@ class TorrentState:
             return 0
         ps = self.piece_size
         p = f.offset // ps
-        while p < len(self.pieces) and self.pieces[p] == 2:
+        while p < len(self.pieces) and self._have(p):
             p += 1
         return max(0, min(f.size, p * ps - f.offset))
 
@@ -142,6 +149,8 @@ class Library:
         self.download_dir = download_dir
         self.ready_bytes = ready_bytes
         self.torrents: dict[str, TorrentState] = {}
+        self._pending_deletes: set[Path] = set()
+        self._recheck_after: set[str] = set()
         self.error: str | None = None
 
     # polling ---------------------------------------------------------------
@@ -153,6 +162,15 @@ class Library:
                 self.http.add(item["hash"], src["name"], src["base_url"], src["files"])
 
     async def refresh(self) -> None:
+        if self._pending_deletes:
+            self._delete_pending()
+        for h in list(self._recheck_after):
+            if not any(str(p).startswith(str(self.download_dir)) for p in self._pending_deletes):
+                self._recheck_after.discard(h)
+                try:
+                    await self.qbit.recheck(h)
+                except QbitError as e:
+                    log.warning("recheck %s: %s", h[:8], e)
         for h, st in self.http.states.items():
             st._update()
             self.torrents[h] = st
@@ -178,7 +196,9 @@ class Library:
             if h not in items:  # tagged in qBittorrent but unknown to us: adopt
                 self.db.add_item(h, info.get("name", h), autoplay=False)
                 items[h] = {"hash": h, "prepared": 0, "autoplay": 0}
-            st = self.torrents.setdefault(h, TorrentState(h, info))
+            if h not in self.torrents:
+                self.torrents[h] = TorrentState(h, info, trusted=set(self.db.get_setting(f"trusted:{h}", [])))
+            st = self.torrents[h]
             st.info = info
             try:
                 await self._refresh_torrent(st, items[h])
@@ -199,6 +219,19 @@ class Library:
             await self.qbit.ensure_sequential(st.hash, st.info)
         if not st.complete and st.files and time.monotonic() - st.pieces_at > 0.8:
             await self.update_pieces(st)
+        if st.trusted and st.pieces:
+            self._apply_trusted(st)
+
+    def _apply_trusted(self, st: TorrentState) -> None:
+        """A file whose only missing pieces are trusted ones is complete; a
+        torrent whose wanted files are all complete is done."""
+        wanted = [f for f in st.files if f.priority != 0 and f.size]
+        for f in wanted:
+            if f.progress < 1.0 and st.has_range(f, 0, f.size - 1):
+                f.progress = 1.0
+        if wanted and all(f.progress >= 1.0 for f in wanted) and st.info.get("progress", 0) < 1.0:
+            st.info = {**st.info, "progress": 1.0, "amount_left": 0,
+                       "state": "stalledUP" if "DL" in st.info.get("state", "") else st.info.get("state")}
 
     async def _prepare(self, st: TorrentState, item: dict) -> None:
         """Once metadata arrives: skip files we'll never play (samples, nfo,
@@ -271,7 +304,69 @@ class Library:
             except QbitError as e:
                 log.warning("delete %s: %s", h[:8], e)
         self.db.remove_item(h)
+        self.db.delete_setting(f"trusted:{h}")
         self.torrents.pop(h, None)
+
+    async def delete_file(self, h: str, idx: int) -> bool:
+        """Delete one video (an episode, or one film of several) from a
+        download. If it was the last video left, the whole download goes.
+        Returns True if the whole download was removed."""
+        st = self.torrents.get(h)
+        f = st.file(idx) if st else None
+        if not f:
+            raise FileNotFoundError(f"{h}:{idx}")
+        if [v.index for v in st.videos()] == [idx]:
+            await self.remove(h, delete_files=True)
+            return True
+        doomed = [f] + [s for s in st.files if s.kind == "sub" and PurePath(s.name).stem.lower()
+                        .startswith(PurePath(f.name).stem.lower())]
+        if h in self.http.states:
+            paths = [st.delete_file(x) for x in doomed]
+        else:
+            if not st.complete:
+                st.pieces_at = 0
+                await self.update_pieces(st)
+            keep = [x for x in st.files if x.priority != 0 and x not in doomed and x.size]
+            shared = set()
+            for x in doomed:
+                if not x.size:
+                    continue
+                span = st.piece_span(x, 0, x.size - 1)
+                for p in {span.start, span.stop - 1}:
+                    if any(p in st.piece_span(k, 0, k.size - 1) for k in keep) and \
+                            (st.complete or (p < len(st.pieces) and st.pieces[p] == 2)):
+                        shared.add(p)
+            st.trusted |= shared
+            self.db.set_setting(f"trusted:{h}", sorted(st.trusted))
+            paths = [p for x in doomed if (p := st.disk_path(x))]
+            await self.qbit.set_file_priority(h, [x.index for x in doomed], 0)
+            for x in doomed:
+                x.priority = 0
+        for p in paths:
+            self._pending_deletes.add(p)
+        self._delete_pending()
+        if h not in self.http.states:
+            # The torrent still believes it has those pieces; re-verify so it
+            # doesn't try to share data that's gone (which would error it).
+            self._recheck_after.add(h)
+        return False
+
+    def _delete_pending(self) -> None:
+        """Delete files, retrying ones Windows still has open (qBittorrent
+        lets go of them shortly after their priority drops to zero)."""
+        for p in list(self._pending_deletes):
+            try:
+                p.unlink(missing_ok=True)
+                self._pending_deletes.discard(p)
+                for parent in p.parents:  # tidy up now-empty folders
+                    if parent == self.download_dir or not parent.is_dir() or any(parent.iterdir()):
+                        break
+                    parent.rmdir()
+            except PermissionError:
+                pass
+            except OSError as e:
+                log.warning("couldn't delete %s: %s", p, e)
+                self._pending_deletes.discard(p)
 
     def is_ready(self, st: TorrentState, f: FileInfo) -> bool:
         if st.complete or f.progress >= 1.0:

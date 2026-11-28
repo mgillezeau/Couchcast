@@ -154,6 +154,7 @@ class Catalog:
             "seasons": sorted({e["season"] for e in eps}),
             "hashes": sorted(s["hashes"]),
             "unwatched": sum(not e["watched"] for e in eps),
+            "disk": int(sum(e["size"] * e["progress"] for e in eps)),
             "downloading": sum(e["progress"] < 1 for e in eps),
             "added_at": s["added_at"],
             "last_played": max((e["last_played"] or 0 for e in eps), default=0) or None,

@@ -202,6 +202,9 @@ class Qbit:
             await self.post("/torrents/filePrio", hash=h,
                             id="|".join(map(str, indexes)), priority=str(prio))
 
+    async def recheck(self, h: str) -> None:
+        await self.post("/torrents/recheck", hashes=h)
+
     async def delete(self, h: str, delete_files: bool = True) -> None:
         await self.post("/torrents/delete", hashes=h,
                         deleteFiles="true" if delete_files else "false")

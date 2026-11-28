@@ -93,6 +93,18 @@ See `config.example.toml`. The ones you're most likely to change:
   smaller download. **Faster** and **Best quality** are offered alongside.
   Camera recordings, samples, clips and dead torrents are never recommended.
 
+## Freeing up space
+
+The **Downloads** tab shows how full the drive is, and how much of it
+CouchCast is using. To delete things from the phone:
+- **One episode:** tap it on its show's page → **Delete episode**.
+- **A whole show or movie:** **⋯** on its page → **Delete**.
+- **A download:** **⋯** on its row in Downloads.
+
+Deleting one episode from a season pack keeps the rest playable even if
+nobody is sharing that torrent any more. The title page also warns when a
+version won't fit in the free space.
+
 ## Good to know
 
 - **Jumping ahead** past what's downloaded pauses playback (the phone shows

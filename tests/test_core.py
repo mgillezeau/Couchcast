@@ -61,3 +61,14 @@ def test_complete_torrent_has_everything():
     st = _state([], progress=1.0)
     assert st.has_range(f, 0, 449)
     assert st.buffered(f) == 450
+
+
+def test_trusted_pieces_keep_neighbours_complete():
+    # File b (pieces 3-5) was deleted; piece 3 is shared with file a and was
+    # verified before deletion, so a must still count as complete.
+    a = FileInfo(0, "a.mkv", 350, 0.99, offset=0, kind="video")
+    st = _state([2, 2, 2, 0, 0, 0], piece_size=100, progress=0.6)
+    assert not st.has_range(a, 0, 349)
+    st.trusted = {3}
+    assert st.has_range(a, 0, 349)
+    assert st.buffered(a) == 350

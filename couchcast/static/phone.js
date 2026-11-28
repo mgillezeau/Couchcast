@@ -243,6 +243,7 @@ function showView(id) {
     s.seasons.length > 1 ? `${s.seasons.length} seasons` : `${s.episodes.length} episode${s.episodes.length === 1 ? "" : "s"}`,
     s.rating ? `<span class="star">★</span> ${s.rating}` : "",
     s.genres.slice(0, 2).join(", "),
+    s.disk ? fmtBytes(s.disk) : "",
   ];
   return `${heroBlock(s, facts)}
     <div class="actions">${btn}<button class="btn-ghost" data-show-menu="${esc(id)}" aria-label="More">${I.more}</button></div>
@@ -292,15 +293,30 @@ function dlRow(i) {
     <button class="round" data-dl-menu="${i.hash}" aria-label="Options">${I.more}</button></div>`;
 }
 
+const LOW_SPACE = 10e9;
+function storageBlock() {
+  const st = S.storage;
+  if (!st) return "";
+  const pc = (n) => `${Math.max(0, Math.min(100, (n / st.total) * 100)).toFixed(1)}%`;
+  const low = st.free < LOW_SPACE;
+  return `<div class="storage ${low ? "low" : ""}">
+    <div class="storage-head"><b>${fmtBytes(st.free)} free</b><span>of ${fmtBytes(st.total)}</span></div>
+    <div class="storage-bar"><i class="cc" style="width:${pc(st.couchcast)}"></i><i class="other" style="width:${pc(st.used - st.couchcast)}"></i></div>
+    <div class="storage-key"><span><i class="cc"></i>CouchCast ${fmtBytes(st.couchcast)}</span><span><i class="other"></i>Other ${fmtBytes(Math.max(0, st.used - st.couchcast))}</span></div>
+    ${low ? `<div class="storage-warn">Running low on space. Delete things you've watched to make room.</div>` : ""}
+  </div>`;
+}
+
 function downloadsView() {
   const items = S.items || [];
   const active = items.filter((i) => i.progress < 1 && !i.missing);
   const done = items.filter((i) => i.progress >= 1 || i.missing);
-  return `<div style="padding:8px 16px 0"><button class="btn primary" style="width:100%;padding:13px" data-open-add>${"Add a magnet link"}</button></div>
+  return `${storageBlock()}<div style="padding:8px 16px 0"><button class="btn primary" style="width:100%;padding:13px" data-open-add>${"Add a magnet link"}</button></div>
     ${active.length ? section("Downloading", `<div class="list">${active.map(dlRow).join("")}</div>`) : ""}
     ${done.length ? section("Finished", `<div class="list">${done.map(dlRow).join("")}</div>`) : ""}
     ${!items.length ? `<div class="empty-state">No downloads.</div>` : ""}
-    <div class="pad muted" style="font-size:12px;margin-top:18px">Saving to ${esc(S.download_dir)}</div>`;
+    <div class="pad muted" style="font-size:12px;margin-top:18px">Saving to ${esc(S.download_dir)}.
+      To free up space, delete an episode from its menu, or a whole show or movie from its ⋯ button.</div>`;
 }
 
 // ---------------------------------------------------------------- details (long text)
@@ -349,10 +365,11 @@ function episodeSheet(fid) {
     <div class="ep-hero">${art("wide", e.still, e.id, e.code, progBar(e.watched ? 0 : pct(e.position, e.duration)))}</div>
     <h3>${e.episode}. ${esc(e.title)}</h3>
     <div class="ep-facts">${[s.title, e.code, e.runtime ? `${e.runtime} min` : "", fmtDate(e.airdate)].filter(Boolean).map(esc).join(" · ")}</div>
-    ${sum ? `<div class="ep-sum">${esc(sum)}</div>` : ""}
     ${e.ready ? opt(`data-play="${e.id}"`, I.play, resuming ? `Resume from ${fmtTime(e.position)}` : "Play") : opt("disabled", I.download, `Downloading… ${Math.floor(e.progress * 100)}%`)}
     ${e.ready && resuming ? opt(`data-play="${e.id}" data-from-start`, I.restart, "Play from the beginning") : ""}
     ${opt(`data-mark="${e.id}" data-watched="${e.watched ? 0 : 1}"`, e.watched ? I.eyeOff : I.eye, e.watched ? "Mark as unwatched" : "Mark as watched")}
+    ${opt(`data-del-file="${e.id}" data-name="${esc(`${s.title} ${e.code}`)}" data-size="${Math.round(e.size * e.progress)}"`, I.trash, `Delete episode${e.progress > 0 ? ` · frees ${fmtBytes(e.size * e.progress)}` : ""}`, "danger")}
+    ${sum ? `<div class="ep-sum" style="padding-top:10px">${esc(sum)}</div>` : ""}
   `, "episode");
 }
 
@@ -373,7 +390,7 @@ function movieMenu(id) {
     ${m.ready && m.position > 15 ? opt(`data-play="${m.id}" data-from-start`, I.restart, "Play from the beginning") : ""}
     ${opt(`data-mark="${m.id}" data-watched="${m.watched ? 0 : 1}"`, m.watched ? I.eyeOff : I.eye, m.watched ? "Mark as unwatched" : "Mark as watched")}
     ${S.metadata_enabled ? opt(`data-fix="${esc(m.meta_key)}" data-fix-name="${esc(m.parsed_title)}"`, I.search, m.matched ? "Wrong movie? Fix match" : "Find artwork…") : ""}
-    ${opt(`data-delete="${m.hash}" data-name="${esc(m.title)}"`, I.trash, "Delete movie and file", "danger")}`, "menu");
+    ${opt(`data-del-file="${m.id}" data-name="${esc(m.title)}" data-size="${Math.round(m.size * m.progress)}"`, I.trash, `Delete movie${m.progress > 0 ? ` · frees ${fmtBytes(m.size * m.progress)}` : ""}`, "danger")}`, "menu");
 }
 
 function dlMenu(hash) {
@@ -476,10 +493,12 @@ const TAGS = { recommended: "★ Recommended", faster: "Faster to start", best: 
 
 function pickCard(t, r, i) {
   const big = r.tag === "recommended";
+  const noRoom = S.storage && r.size > S.storage.free;
   return `<div class="pick ${big ? "rec" : ""}">
     <div class="pick-tag">${TAGS[r.tag]}</div>
     <div class="pick-q">${esc(r.quality)} · ${fmtBytes(r.size)}</div>
     <div class="pick-why ${r.smooth ? "" : "warn"}">${esc(r.why)}</div>
+    ${noRoom ? `<div class="pick-why warn">Not enough free space (${fmtBytes(S.storage.free)} free)</div>` : ""}
     <div class="pick-src">${esc(avail(r))} · ${esc(r.name)}</div>
     <div class="pick-btns">
       <button class="btn ${big ? "primary" : ""}" data-get="${i}" data-auto="1">${I.play.replace("<svg", '<svg width="16" height="16" style="vertical-align:-3px"')} Watch now</button>
@@ -618,7 +637,7 @@ document.addEventListener("click", async (e) => {
     if (g.dataset.all) { showAll.has(g.dataset.all) ? showAll.delete(g.dataset.all) : showAll.add(g.dataset.all); return render(true); }
     return getRelease(g);
   }
-  const t = e.target.closest("[data-play],[data-go],[data-ep],[data-season],[data-seg],[data-seg-link],[data-show-menu],[data-movie-menu],[data-dl-menu],[data-mark],[data-mark-all],[data-mark-season],[data-delete],[data-remove-keep],[data-fix],[data-open-add],[data-act],[data-tracks],[data-track],[data-toggle-clamp]");
+  const t = e.target.closest("[data-del-file],[data-play],[data-go],[data-ep],[data-season],[data-seg],[data-seg-link],[data-show-menu],[data-movie-menu],[data-dl-menu],[data-mark],[data-mark-all],[data-mark-season],[data-delete],[data-remove-keep],[data-fix],[data-open-add],[data-act],[data-tracks],[data-track],[data-toggle-clamp]");
   if (!t) return;
   const d = t.dataset;
   if (d.play !== undefined) { closeSheet(); return play(d.play, d.fromStart !== undefined); }
@@ -646,6 +665,16 @@ document.addEventListener("click", async (e) => {
     const season = seasonPick[s.id] ?? s.next?.season ?? s.seasons[0];
     const eps = d.markSeason ? s.episodes.filter((x) => x.season === season) : s.episodes;
     return run(() => api("/api/watched_many", { ids: eps.map((x) => x.id), watched: d.watched === "1" }));
+  }
+  if (d.delFile) {
+    if (!confirm(`Delete "${d.name}" from the PC?`)) return;
+    closeSheet();
+    const [hash, index] = splitId(d.delFile);
+    const res = await run(() => api("/api/delete_file", { hash, index }));
+    if (!res) return;
+    toast(+d.size ? `Deleted · freed ${fmtBytes(+d.size)}` : "Deleted");
+    if (route().name === "movie" || (route().name === "show" && !findShow(route().id)?.episodes.some((x) => x.id !== d.delFile))) history.back();
+    return;
   }
   if (d.delete) {
     if (!confirm(`Delete "${d.name}" and its files from the PC?`)) return;

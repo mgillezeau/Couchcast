@@ -230,3 +230,18 @@ a.chip { text-decoration: none; color: var(--text); }
 .pick-btns { display: flex; gap: 8px; margin-top: 12px; }
 .pick-btns .btn { flex: 1; padding: 12px; }
 .tabbar a { font-size: 10.5px; }
+
+/* ---------- storage ---------- */
+.storage { margin: 8px 16px 4px; padding: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; }
+.storage-head { display: flex; justify-content: space-between; align-items: baseline; }
+.storage-head b { font-size: 18px; }
+.storage-head span { color: var(--muted); font-size: 13px; }
+.storage-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--panel-2); margin: 10px 0 8px; }
+.storage-bar i { display: block; height: 100%; }
+.storage i.cc { background: var(--accent); }
+.storage i.other { background: #5b6170; }
+.storage-key { display: flex; gap: 16px; font-size: 12.5px; color: var(--muted); }
+.storage-key i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: 0; }
+.storage.low { border-color: #6b4a12; }
+.storage.low .storage-head b { color: var(--warn); }
+.storage-warn { margin-top: 8px; font-size: 13px; color: var(--warn); }

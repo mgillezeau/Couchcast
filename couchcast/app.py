@@ -8,6 +8,7 @@ import io
 import json
 import logging
 import mimetypes
+import shutil
 import socket
 import time
 from contextlib import asynccontextmanager
@@ -61,6 +62,7 @@ class CouchCast:
         self.metadata = Metadata(self.db, cfg.data_dir / "images", cfg.metadata.enabled,
                                  cfg.metadata.tmdb_api_key)
         self._last_payload = ""
+        self._storage: tuple[float, dict] | None = None
         self.search = Search([Source(x.get("name") or "Source", x["url"], x.get("apikey", ""))
                               for x in cfg.search.all_sources()], cfg.search.archive)
         self.player = Player(find_mpv(cfg), cfg.player.fullscreen, cfg.player.extra_args,
@@ -285,6 +287,26 @@ class CouchCast:
             if p:
                 await self.player.add_subtitle(str(p))
 
+    def storage(self) -> dict | None:
+        """How full the download drive is, and how much of it is CouchCast's."""
+        if self._storage and time.monotonic() - self._storage[0] < 10:
+            return self._storage[1]
+        try:
+            du = shutil.disk_usage(self.cfg.download_dir)
+        except OSError:
+            return None
+        ours = 0
+        for st in self.library.torrents.values():
+            if hasattr(st, "ranges"):  # direct download
+                ours += sum(min(st.ranges[f.index].total(), f.size) for f in st.live_files())
+            else:
+                ours += st.info.get("completed") or int(st.info.get("size", 0) * st.info.get("progress", 0))
+        used = du.total - du.free
+        info = {"total": du.total, "free": du.free, "used": used, "couchcast": min(ours, used),
+                "path": str(self.cfg.download_dir)}
+        self._storage = (time.monotonic(), info)
+        return info
+
     # state -------------------------------------------------------------------
     def state(self) -> dict:
         snap = self.library.snapshot()
@@ -297,6 +319,7 @@ class CouchCast:
         snap["search_sources"] = (["Internet Archive"] if self.cfg.search.archive else []) + \
             [s.name for s in self.search.sources]
         snap["speed"] = self.connection_speed()
+        snap["storage"] = self.storage()
         snap["download_dir"] = str(self.cfg.download_dir)
         snap["ready_bytes"] = self.cfg.ready_bytes
         return snap
@@ -480,6 +503,26 @@ def create_app(cfg: Config, headless_player: bool = False) -> FastAPI:
         cc.kick()
         return {"ok": True}
 
+    @app.post("/api/delete_file")
+    async def delete_file(req: Request):
+        b = await body(req)
+        h, idx = b.get("hash"), b.get("index")
+        if not h or not isinstance(idx, int):
+            raise HTTPException(400, "hash and index required")
+        cur = cc.player.current
+        if cur and cur["hash"] == h and cur["index"] == idx:
+            cc.save_progress()
+            await cc.player.stop()
+        try:
+            whole = await cc.library.delete_file(h, idx)
+        except FileNotFoundError:
+            raise HTTPException(404, "Already gone")
+        except QbitError as e:
+            raise HTTPException(502, str(e))
+        cc._storage = None
+        cc.kick()
+        return {"ok": True, "removed_download": whole}
+
     @app.post("/api/remove_many")
     async def remove_many(req: Request):
         b = await body(req)
@@ -488,6 +531,7 @@ def create_app(cfg: Config, headless_player: bool = False) -> FastAPI:
             if cur and cur["hash"] == h:
                 await cc.player.stop()
             await cc.library.remove(h, bool(b.get("delete_files", True)))
+        cc._storage = None
         cc.kick()
         return {"ok": True}
 
