@@ -65,13 +65,22 @@ async def serve(cfg, host: str, headless: bool) -> None:
     from .app import create_app
 
     app = create_app(cfg, headless_player=headless)
-    server = uvicorn.Server(uvicorn.Config(app, host=host, port=cfg.port, log_level="warning"))
+    # log_config=None: we set up logging ourselves. uvicorn's own setup
+    # crashes when there's no console (pythonw on Windows).
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=cfg.port, log_level="warning",
+                                           log_config=None))
     # Calling serve() directly (not run()) keeps asyncio's default loop, which on
     # Windows is the Proactor loop that mpv's named-pipe IPC needs.
     await server.serve()
 
 
 def main() -> int:
+    # Started without a console (pythonw), there's no stdout/stderr at all;
+    # several libraries assume there is.
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w")
     ap = argparse.ArgumentParser(prog="couchcast")
     ap.add_argument("command", nargs="?", default="run", choices=["run", "setup-qbittorrent"])
     ap.add_argument("--config", help="path to config.toml")
@@ -82,7 +91,7 @@ def main() -> int:
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
 
-    handlers = [logging.StreamHandler()] if sys.stderr else []
+    handlers = [logging.StreamHandler()]
     if args.log_file:
         Path(args.log_file).parent.mkdir(parents=True, exist_ok=True)
         handlers.append(logging.FileHandler(args.log_file, encoding="utf-8"))
@@ -99,6 +108,9 @@ def main() -> int:
         asyncio.run(serve(cfg, args.host, args.headless))
     except KeyboardInterrupt:
         pass
+    except BaseException:
+        logging.getLogger("couchcast").exception("CouchCast stopped because of an error")
+        return 1
     return 0
 
 
