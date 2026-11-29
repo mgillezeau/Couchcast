@@ -45,11 +45,14 @@ if ($Elevated) {
         if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
             throw "winget isn't available. Install 'App Installer' from the Microsoft Store, then try again."
         }
+        # Always use winget's own catalog. If the Microsoft Store catalog is
+        # also enabled and failing (e.g. a certificate error), winget otherwise
+        # refuses to choose and asks for --source.
         foreach ($id in "Python.Python.3.12", "qBittorrent.qBittorrent", "shinchiro.mpv") {
-            winget list -e --id $id --accept-source-agreements *> $null
+            winget list -e --id $id --source winget --accept-source-agreements *> $null
             if ($LASTEXITCODE -eq 0) { Write-Host "    $id already installed"; continue }
-            winget install -e --id $id --silent --accept-package-agreements --accept-source-agreements
-            if ($LASTEXITCODE -ne 0) { throw "Couldn't install $id" }
+            winget install -e --id $id --source winget --silent --accept-package-agreements --accept-source-agreements
+            if ($LASTEXITCODE -ne 0) { throw "Couldn't install $id (winget exit code $LASTEXITCODE)" }
         }
         $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
                     [Environment]::GetEnvironmentVariable("Path", "User")
