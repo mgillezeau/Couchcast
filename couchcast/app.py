@@ -29,7 +29,8 @@ from .player import Player
 from .qbit import Qbit, QbitError
 from .httpdl import http_id
 from .ranking import rank
-from .search import Search, Source
+from .search import Search
+from .sources import SourceError, SourceManager
 
 log = logging.getLogger("couchcast")
 STATIC = Path(__file__).parent / "static"
@@ -70,8 +71,8 @@ class CouchCast:
                                  cfg.metadata.tmdb_api_key)
         self._last_payload = ""
         self._storage: tuple[float, dict] | None = None
-        self.search = Search([Source(x.get("name") or "Source", x["url"], x.get("apikey", ""))
-                              for x in cfg.search.all_sources()], cfg.search.archive)
+        self.sources = SourceManager(self.db, cfg.search.all_sources())
+        self.search = Search(self.sources.as_sources(), cfg.search.archive)
         self.player = Player(find_mpv(cfg), cfg.player.fullscreen, cfg.player.extra_args,
                              headless=headless_player)
         self.player.on_event(self._on_player_event)
@@ -87,6 +88,7 @@ class CouchCast:
     async def start(self) -> None:
         await self._connect_qbit()
         self.library.restore_direct()
+        asyncio.create_task(self._watch_jackett())
         self._task = asyncio.create_task(self._loop())
         log.info("Phone remote: %s   TV screen: %s/tv", self.lan_url, self.lan_url)
 
@@ -98,6 +100,18 @@ class CouchCast:
         except QbitError as e:
             log.error("%s", e)
             self.library.error = str(e)
+
+    async def _watch_jackett(self) -> None:
+        """Connect Jackett automatically once it's installed and running."""
+        while True:
+            if await self.sources.connect_jackett():
+                self.reload_sources()
+                self.toast("Jackett connected: its sites now show up in Search")
+                self.kick()
+            await asyncio.sleep(30)
+
+    def reload_sources(self) -> None:
+        self.search.sources = self.sources.as_sources()
 
     async def stop(self) -> None:
         self.save_progress()
@@ -322,7 +336,7 @@ class CouchCast:
         snap["player"] = self.player.state()
         snap["toasts"] = self.toasts
         snap["lan_url"] = self.lan_url
-        snap["search_enabled"] = bool(self.cfg.search.archive or self.cfg.search.all_sources())
+        snap["search_enabled"] = bool(self.cfg.search.archive or self.search.sources)
         snap["search_sources"] = (["Internet Archive"] if self.cfg.search.archive else []) + \
             [s.name for s in self.search.sources]
         snap["speed"] = self.connection_speed()
@@ -548,6 +562,39 @@ def create_app(cfg: Config, headless_player: bool = False) -> FastAPI:
         cc._storage = None
         cc.kick()
         return {"ok": True, "removed_download": whole}
+
+    @app.get("/api/sources")
+    async def sources():
+        return {"archive": cfg.search.archive, **await cc.sources.overview()}
+
+    @app.post("/api/sources/add")
+    async def add_source(req: Request):
+        b = await body(req)
+        try:
+            result = await cc.sources.add(str(b.get("name") or ""), str(b.get("url") or ""), str(b.get("apikey") or ""))
+        except SourceError as e:
+            raise HTTPException(400, f"That source didn't work: {e}")
+        cc.reload_sources()
+        cc.kick()
+        return result
+
+    @app.post("/api/sources/remove")
+    async def remove_source(req: Request):
+        b = await body(req)
+        cc.sources.remove(str(b.get("url") or ""))
+        cc.reload_sources()
+        cc.kick()
+        return {"ok": True}
+
+    @app.post("/api/sources/jackett")
+    async def reconnect_jackett():
+        cc.sources.reconnect_jackett_allowed()
+        result = await cc.sources.connect_jackett()
+        cc.reload_sources()
+        cc.kick()
+        if result is None:
+            raise HTTPException(400, "Jackett isn't answering yet. Is it running on the PC?")
+        return result
 
     @app.post("/api/remove_many")
     async def remove_many(req: Request):

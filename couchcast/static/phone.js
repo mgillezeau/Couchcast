@@ -99,7 +99,7 @@ window.addEventListener("scroll", () => {
 
 // ---------------------------------------------------------------- chrome
 function renderChrome(r) {
-  const detail = r.name === "show" || r.name === "movie" || r.name === "title";
+  const detail = r.name === "show" || r.name === "movie" || r.name === "title" || r.name === "sources";
   const bar = $("appbar");
   bar.classList.toggle("over", detail);
   $("back").classList.toggle("hidden", !detail);
@@ -108,6 +108,7 @@ function renderChrome(r) {
   else if (r.name === "library") title = "Library";
   else if (r.name === "downloads") title = "Downloads";
   else if (r.name === "search") title = "Search";
+  else if (r.name === "sources") title = "Search sources";
   else if (r.name === "title") title = `<span class="over-title">${esc(titleCache[r.id]?.title || "")}</span>`;
   else if (detail) {
     const it = r.name === "show" ? findShow(r.id) : findMovie(r.id);
@@ -115,7 +116,7 @@ function renderChrome(r) {
   }
   if ($("title").innerHTML !== title) $("title").innerHTML = title;
 
-  const active = r.name === "title" ? "search" : detail ? "library" : r.name;
+  const active = r.name === "title" || r.name === "sources" ? "search" : detail ? "library" : r.name;
   const dl = (S?.items || []).filter((i) => i.progress < 1 && !i.missing).length;
   $("tabs").querySelectorAll("a").forEach((a) => {
     a.classList.toggle("on", a.dataset.tab === active);
@@ -441,15 +442,64 @@ const titleCache = {};    // title id -> ranked title
 const showAll = new Set();
 const EXAMPLES = ["Night of the Living Dead", "Charlie Chaplin", "Popeye", "His Girl Friday", "Nosferatu", "Film noir"];
 
+// ---------------------------------------------------------------- sources
+let sourcesData = null, sourcesLoading = false;
+const JACKETT_CMD = "irm https://raw.githubusercontent.com/mgillezeau/couchcast/main/windows/add-jackett.ps1 | iex";
+
+function loadSources() {
+  if (sourcesLoading) return;
+  sourcesLoading = true;
+  api("/api/sources").then((r) => (sourcesData = r)).catch((e) => (sourcesData = { error: e.message }))
+    .finally(() => { sourcesLoading = false; render(true); });
+}
+
+function sourcesView() {
+  const d = sourcesData;
+  if (!d) { loadSources(); return `<div class="empty-state" style="padding-top:120px">Checking your sources…</div>`; }
+  if (d.error) return `<div class="empty-state" style="padding-top:120px">${esc(d.error)}</div>`;
+  const row = (title, sub, extra = "") => `<div class="row"><div class="meta"><div class="t">${title}</div><div class="s">${sub}</div></div>${extra}</div>`;
+  const status = (s) => !s.ok ? `<span style="color:var(--bad)">Not working: ${esc(s.error)}</span>`
+    : s.sites === 0 ? `<span style="color:var(--warn)">Connected, but no sites added yet</span>`
+    : `<span style="color:var(--good)">Working</span>${s.sites ? ` · ${s.sites} site${s.sites === 1 ? "" : "s"}` : ""}`;
+  let html = `<div style="height:${70}px"></div>`;
+  html += section("Your sources", `<div class="list">
+    ${d.archive ? row("Internet Archive", "Built in · public-domain and freely licensed films, TV and cartoons") : ""}
+    ${d.sources.map((s) => row(esc(s.name), status(s) + (s.from === "config" ? " · set in config.toml" : ""),
+      s.from === "app" ? `<button class="btn small" data-src-remove="${esc(s.url)}">Remove</button>` : "")).join("")}
+  </div>`);
+  const j = d.jackett, js = d.sources.find((s) => s.jackett);
+  let jackett;
+  if (js && js.sites === 0) {
+    jackett = `Jackett is connected. Add the sites you want in Jackett on the PC: open <b>http://127.0.0.1:9117</b> in a browser there and click <b>Add indexer</b>. They'll show up in Search straight away.`;
+  } else if (js) {
+    jackett = `Jackett is connected. To add or remove sites, open <b>http://127.0.0.1:9117</b> in a browser on the PC.`;
+  } else if (j.installed) {
+    jackett = `Jackett is installed but not connected. ${j.dismissed ? "You removed it earlier." : "Is it running?"}
+      <div style="margin-top:10px"><button class="btn small" data-jackett>Connect Jackett</button></div>`;
+  } else {
+    jackett = `Jackett searches the sites you choose, all at once. To install it, paste this into PowerShell on the PC:
+      <div class="cmd" data-copy="${esc(JACKETT_CMD)}">${esc(JACKETT_CMD)}<span>Tap to copy</span></div>
+      CouchCast connects to it by itself, then you add your sites in Jackett.`;
+  }
+  html += section("More sites with Jackett", `<div class="pad summary" style="line-height:1.55">${jackett}</div>`);
+  html += section("Add another source", `<form class="src-form" id="src-form" autocomplete="off">
+      <input name="name" placeholder="Name, e.g. Prowlarr">
+      <input name="url" placeholder="Torznab feed address" inputmode="url" autocapitalize="off">
+      <input name="apikey" placeholder="API key" autocapitalize="off">
+      <button class="btn primary" id="src-add">Test and add</button>
+    </form>
+    <div class="pad muted" style="font-size:12.5px;margin-top:8px">Any Torznab feed works (Prowlarr, Jackett, and others). Addresses like http://127.0.0.1:… mean the PC itself.</div>`);
+  return html;
+}
+
 function searchView(q) {
   const box = `<form class="field" id="search-form" autocomplete="off" style="padding-top:4px">
       <input id="search-input" type="search" placeholder="Movies, shows, cartoons…" value="${esc(q || "")}" enterkeyhint="search">
     </form>`;
   if (!q) {
-    return `${box}<div class="pad muted" style="margin:18px 0 10px;font-size:14px">Searching ${esc((S.search_sources || []).join(", ") || "nothing yet")}</div>
-      <div class="pad" style="display:flex;flex-wrap:wrap;gap:8px">${EXAMPLES.map((x) => `<a class="chip" href="#/search/${encodeURIComponent(x)}">${esc(x)}</a>`).join("")}</div>
-      ${(S.search_sources || []).length === 1 && S.search_sources[0] === "Internet Archive"
-        ? `<div class="pad muted" style="font-size:12.5px;margin-top:22px;line-height:1.5">The Internet Archive has public-domain and freely licensed films, classic TV and cartoons. You can add your own sources in config.toml.</div>` : ""}`;
+    return `${box}<div class="pad muted" style="margin:18px 0 10px;font-size:14px">Searching ${esc((S.search_sources || []).join(", ") || "nothing yet")} ·
+        <a class="link" href="#/sources">Manage sources</a></div>
+      <div class="pad" style="display:flex;flex-wrap:wrap;gap:8px">${EXAMPLES.map((x) => `<a class="chip" href="#/search/${encodeURIComponent(x)}">${esc(x)}</a>`).join("")}</div>`;
   }
   const res = searchCache[q];
   if (!res) {
@@ -632,6 +682,24 @@ $("mini").onclick = (e) => { if (!e.target.closest("[data-act]")) remoteSheet();
 
 // ---------------------------------------------------------------- actions (event delegation)
 document.addEventListener("click", async (e) => {
+  const src = e.target.closest("[data-src-remove],[data-jackett],[data-copy]");
+  if (src) {
+    if (src.dataset.copy) {
+      try { await navigator.clipboard.writeText(src.dataset.copy); toast("Copied"); }
+      catch { const r = document.createRange(); r.selectNodeContents(src); getSelection().removeAllRanges(); getSelection().addRange(r); toast("Selected. Copy it from here"); }
+      return;
+    }
+    if (src.dataset.srcRemove) {
+      if (!confirm("Remove this source?")) return;
+      await run(() => api("/api/sources/remove", { url: src.dataset.srcRemove }));
+    } else {
+      src.disabled = true;
+      if (await run(() => api("/api/sources/jackett", {}))) toast("Jackett connected");
+    }
+    for (const k in searchCache) delete searchCache[k];
+    sourcesData = null;
+    return render(true);
+  }
   const g = e.target.closest("[data-get],[data-all]");
   if (g) {
     if (g.dataset.all) { showAll.has(g.dataset.all) ? showAll.delete(g.dataset.all) : showAll.add(g.dataset.all); return render(true); }
@@ -696,7 +764,18 @@ document.addEventListener("click", async (e) => {
     toast("Looking it up…");
   }
 });
-document.addEventListener("submit", (e) => {
+document.addEventListener("submit", async (e) => {
+  if (e.target.id === "src-form") {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    $("src-add").disabled = true;
+    $("src-add").textContent = "Testing…";
+    const ok = await run(() => api("/api/sources/add", { name: f.get("name"), url: f.get("url"), apikey: f.get("apikey") }));
+    if (ok) { toast(ok.sites === 0 ? "Added, but it has no sites yet" : "Source added"); for (const k in searchCache) delete searchCache[k]; }
+    sourcesData = null;
+    render(true);
+    return;
+  }
   if (e.target.id !== "search-form") return;
   e.preventDefault();
   const q = $("search-input").value.trim();
@@ -714,6 +793,7 @@ function render(force = false) {
   renderMini();
   let html;
   if (r.name === "search") html = searchView(r.id);
+  else if (r.name === "sources") html = sourcesView();
   else if (r.name === "title") html = titleView(r.id);
   else if (r.name === "library") html = libraryView();
   else if (r.name === "downloads") html = downloadsView();

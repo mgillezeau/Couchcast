@@ -115,6 +115,8 @@ def rank(releases: list[dict], speed: float | None, ready_bytes: int, max_res: i
     for r in releases:
         assess(r, speed, ready_bytes)
         r["why"] = explain(r)
+        if r["junk"]:
+            r["why"] = "A sample or a recording made in a cinema, not a proper copy"
         r["quality"] = res_label(r.get("resolution"))
     # Versions far shorter than the longest are trailers or excerpts.
     singles = [r for r in releases if not r.get("collection")]

@@ -245,3 +245,13 @@ a.chip { text-decoration: none; color: var(--text); }
 .storage.low { border-color: #6b4a12; }
 .storage.low .storage-head b { color: var(--warn); }
 .storage-warn { margin-top: 8px; font-size: 13px; color: var(--warn); }
+
+/* ---------- sources ---------- */
+.src-form { display: flex; flex-direction: column; gap: 8px; padding: 0 16px; }
+.src-form input { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+  outline: none; font-size: 16px; color: var(--text); }
+.src-form input:focus { border-color: var(--accent); }
+.src-form .btn { padding: 13px; }
+.cmd { margin: 10px 0; padding: 12px; border-radius: 10px; background: #000; border: 1px solid var(--line);
+  font: 12.5px/1.4 ui-monospace, Menlo, Consolas, monospace; word-break: break-all; color: #d7dae0; user-select: all; }
+.cmd span { display: block; margin-top: 6px; font: 600 11px system-ui; color: var(--accent-2); }

@@ -82,9 +82,20 @@ See `config.example.toml`. The ones you're most likely to change:
   no account. Archive titles download straight from the Archive's servers
   (not BitTorrent). That's faster, it fetches only the version you picked, and
   you can jump anywhere in the video right away.
-- **Your own sources:** add Torznab feeds under `[[search.sources]]` in
-  `config.toml`. Results are grouped by title (a movie, a season pack, or an
-  episode) and ranked the same way.
+- **Your own sources:** in the phone app, **Search → Manage sources**.
+  - **Jackett** searches the sites you choose, all at once. Install it by
+    pasting this into PowerShell on the PC:
+    ```powershell
+    irm https://raw.githubusercontent.com/mgillezeau/couchcast/main/windows/add-jackett.ps1 | iex
+    ```
+    CouchCast finds and connects it by itself (no API key to copy). Then add
+    your sites in Jackett at `http://127.0.0.1:9117` on the PC.
+  - **Any other Torznab feed** (Prowlarr, …): add it under *Add another
+    source*. It's tested before it's saved. You can also list feeds in
+    `config.toml` under `[[search.sources]]`.
+
+  Results are grouped by title (a movie, a season pack, or an episode) and
+  ranked the same way as the Archive's.
 - **How "Recommended" is chosen:** each version gets an estimate of how long
   it takes to start (size, seeders, and your download speed, which CouchCast
   measures from your real downloads) and whether it will play without pausing

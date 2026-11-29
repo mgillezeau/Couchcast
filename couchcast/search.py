@@ -40,6 +40,11 @@ def _text(s) -> str:
     return html.unescape(re.sub(r"<[^>]+>", " ", s or "")).strip()
 
 
+def is_local(url: str) -> bool:
+    from urllib.parse import urlparse
+    return (urlparse(url).hostname or "") in ("127.0.0.1", "localhost", "::1")
+
+
 def _art(url: str | None) -> str | None:
     return f"/img?u={quote(url, safe='')}" if url else None
 
@@ -50,10 +55,13 @@ class Search:
         self.archive = archive
         self.client = httpx.AsyncClient(timeout=25, follow_redirects=True,
                                         headers={"User-Agent": "CouchCast/1.0"})
+        # Feeds on this PC (Jackett, Prowlarr) must never go through a proxy.
+        self.local_client = httpx.AsyncClient(timeout=25, follow_redirects=True, trust_env=False)
         self._titles: dict[str, dict] = {}  # id -> title with releases (for source results)
 
     async def close(self) -> None:
         await self.client.aclose()
+        await self.local_client.aclose()
 
     # -------------------------------------------------------------- search
     async def search(self, query: str) -> dict:
@@ -119,9 +127,19 @@ class Search:
         params = {"t": "search", "q": query, "limit": "100"}
         if src.apikey:
             params["apikey"] = src.apikey
-        r = await self.client.get(src.url, params=params)
+        client = self.local_client if is_local(src.url) else self.client
+        try:
+            r = await client.get(src.url, params=params)
+        except httpx.ConnectError:
+            raise RuntimeError("not running (couldn't connect)") from None
+        try:
+            root = ET.fromstring(r.content)
+        except ET.ParseError:
+            r.raise_for_status()
+            raise RuntimeError("didn't answer like a Torznab feed") from None
+        if root.tag == "error":
+            raise RuntimeError(root.get("description") or f"error {root.get('code')}")
         r.raise_for_status()
-        root = ET.fromstring(r.content)
         groups: dict[str, dict] = {}
         for item in root.iter("item"):
             attrs = {a.get("name"): a.get("value") for a in item.iter(f"{TORZNAB_NS}attr")}
