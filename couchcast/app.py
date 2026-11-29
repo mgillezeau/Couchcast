@@ -33,6 +33,13 @@ from .search import Search, Source
 
 log = logging.getLogger("couchcast")
 STATIC = Path(__file__).parent / "static"
+
+# Python reads file types from the Windows registry, which often says .js is
+# "text/plain". Browsers refuse to run JavaScript modules served like that,
+# which leaves the phone app dead. Declare our own types, whatever it says.
+for _mime, _ext in (("text/javascript", ".js"), ("text/css", ".css"), ("image/svg+xml", ".svg"),
+                    ("application/manifest+json", ".webmanifest"), ("text/html", ".html")):
+    mimetypes.add_type(_mime, _ext)
 CHUNK = 1 << 20
 
 MIME = {".mkv": "video/x-matroska", ".mp4": "video/mp4", ".m4v": "video/mp4",
