@@ -1,20 +1,36 @@
 // Shared helpers for the phone and TV pages.
 export function connect(onState) {
-  let ws, timer;
+  // Live updates over a WebSocket; if that can't connect, check in every
+  // second instead so the app still works.
+  let ws, timer, pollTimer, failures = 0, live = false;
+  const poll = async () => {
+    clearTimeout(pollTimer);
+    if (live) return;
+    try {
+      const r = await fetch("/api/state", { cache: "no-store" });
+      if (r.ok) onState(await r.json(), true);
+      else onState(null, false);
+    } catch { onState(null, false); }
+    pollTimer = setTimeout(poll, 1000);
+  };
   const open = () => {
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    ws = new WebSocket(`${proto}://${location.host}/ws`);
+    try { ws = new WebSocket(`${proto}://${location.host}/ws`); } catch { failures++; poll(); return; }
+    ws.onopen = () => { live = true; failures = 0; clearTimeout(pollTimer); };
     ws.onmessage = (e) => onState(JSON.parse(e.data), true);
     ws.onclose = () => {
-      onState(null, false);
+      live = false;
+      failures++;
+      if (failures >= 2) poll(); else onState(null, false);
       clearTimeout(timer);
-      timer = setTimeout(open, 1500);
+      timer = setTimeout(open, Math.min(30000, 1500 * failures));
     };
     ws.onerror = () => ws.close();
   };
+  poll();   // show something straight away
   open();
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && ws.readyState > 1) open();
+    if (!document.hidden && (!ws || ws.readyState > 1)) open();
   });
 }
 

@@ -1,4 +1,5 @@
 fastapi>=0.110
 uvicorn>=0.29
+websockets>=12   # live updates to the phone and TV; uvicorn needs it for WebSockets
 httpx>=0.27
 qrcode>=7.4

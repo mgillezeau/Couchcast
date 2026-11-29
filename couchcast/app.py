@@ -361,13 +361,32 @@ def create_app(cfg: Config, headless_player: bool = False) -> FastAPI:
     app.state.cc = cc
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+    # Pages link to /v/<version>/..., with the version taken from the files'
+    # contents, so a phone can never keep running an old cached copy of the
+    # app after an update.
+    import hashlib
+    version = hashlib.sha1(b"".join(p.read_bytes() for p in sorted(STATIC.iterdir()) if p.is_file())).hexdigest()[:10]
+
+    def page(name: str) -> Response:
+        html = (STATIC / name).read_text(encoding="utf-8").replace("/static/", f"/v/{version}/")
+        return Response(html, media_type="text/html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/v/{ver}/{name}")
+    async def versioned(ver: str, name: str):
+        path = (STATIC / name).resolve()
+        if path.parent != STATIC.resolve() or not path.is_file():
+            raise HTTPException(404)
+        media = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        cache = "public, max-age=31536000, immutable" if ver == version else "no-cache"
+        return FileResponse(path, media_type=media, headers={"Cache-Control": cache})
+
     @app.get("/")
     async def phone():
-        return FileResponse(STATIC / "phone.html")
+        return page("phone.html")
 
     @app.get("/tv")
     async def tv():
-        return FileResponse(STATIC / "tv.html")
+        return page("tv.html")
 
     @app.get("/manifest.webmanifest")
     async def manifest():

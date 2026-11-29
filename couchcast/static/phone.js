@@ -1,4 +1,4 @@
-import { api, artStyle, connect, esc, fmtBytes, fmtTime, statusText } from "/static/common.js";
+import { api, artStyle, connect, esc, fmtBytes, fmtTime, statusText } from "./common.js";
 
 // ---------------------------------------------------------------- icons
 const svg = (d, extra = "") => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
