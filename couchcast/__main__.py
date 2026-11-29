@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import configparser
+import hashlib
 import logging
 import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -23,6 +26,14 @@ def qbittorrent_ini() -> Path:
     if IS_WINDOWS:
         return Path(os.environ["APPDATA"]) / "qBittorrent" / "qBittorrent.ini"
     return Path.home() / ".config" / "qBittorrent" / "qBittorrent.conf"  # Linux/macOS name
+
+
+def webui_password_hash(password: str) -> str:
+    """A password in the form qBittorrent stores it (WebUI\\Password_PBKDF2):
+    PBKDF2-HMAC-SHA512, 100000 rounds, 16-byte salt, as salt:key in base64."""
+    salt = secrets.token_bytes(16)
+    key = hashlib.pbkdf2_hmac("sha512", password.encode(), salt, 100_000, dklen=64)
+    return '"@ByteArray(%s:%s)"' % (base64.b64encode(salt).decode(), base64.b64encode(key).decode())
 
 
 def setup_qbittorrent(port: int, assume_yes: bool) -> int:
@@ -50,8 +61,28 @@ def setup_qbittorrent(port: int, assume_yes: bool) -> int:
         "General\\StartMinimized": "true",
         "General\\MinimizeToTray": "true",
     }
+    # qBittorrent 4.6.1+ won't start its Web UI at all without credentials
+    # ("WebUI: Credentials are not set" in its log), even though local clients
+    # skip the login. Set a random password nobody needs to know; keep any
+    # credentials the user already chose.
+    webui = {k: prefs.pop(k) for k in list(prefs) if k.startswith("WebUI\\")}
+    for section, prefix in (("WebUI", ""), ("Preferences", "WebUI\\")):
+        if ini.has_option(section, prefix + "Username") and ini.has_option(section, prefix + "Password_PBKDF2"):
+            webui["WebUI\\Username"] = ini.get(section, prefix + "Username")
+            webui["WebUI\\Password_PBKDF2"] = ini.get(section, prefix + "Password_PBKDF2")
+            break
+    else:
+        webui["WebUI\\Username"] = "couchcast"
+        webui["WebUI\\Password_PBKDF2"] = webui_password_hash(secrets.token_urlsafe(24))
     for k, v in prefs.items():
         ini.set("Preferences", k, v)
+    # Newer qBittorrent (5.x) keeps Web UI settings in their own [WebUI]
+    # section; older versions read them from [Preferences]. Write both.
+    if not ini.has_section("WebUI"):
+        ini.add_section("WebUI")
+    for k, v in webui.items():
+        ini.set("Preferences", k, v)
+        ini.set("WebUI", k.removeprefix("WebUI\\"), v)
     with open(path, "w", encoding="utf-8") as fh:
         ini.write(fh, space_around_delimiters=False)
     print(f"Updated {path}")

@@ -145,9 +145,14 @@ class Player:
                 if IS_WINDOWS:
                     if not hasattr(loop, "create_pipe_connection"):
                         raise RuntimeError("Windows needs the Proactor event loop for mpv IPC")
-                    _, proto = await loop.create_pipe_connection(factory, self.ipc_path)
+                    transport, proto = await loop.create_pipe_connection(factory, self.ipc_path)
                 else:
-                    _, proto = await loop.create_unix_connection(factory, self.ipc_path)
+                    transport, proto = await loop.create_unix_connection(factory, self.ipc_path)
+                # On Windows the pipe connection returns before connection_made
+                # has run, so set the transport here: otherwise the very first
+                # command fails with "mpv not running" and the property
+                # observers (position, pause, volume...) are never registered.
+                proto.transport = transport
                 self.proto = proto
                 return
             except (FileNotFoundError, ConnectionRefusedError, OSError):

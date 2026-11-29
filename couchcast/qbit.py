@@ -90,7 +90,16 @@ class Qbit:
         except QbitError:
             if not (launch and exe):
                 raise
-        if self._proc and self._proc.poll() is not None:
+        if self._proc and self._proc.poll() is None:
+            # Ours is still running but its Web UI isn't answering. Launching
+            # it again wouldn't help: the new copy just pops the running one's
+            # window up on the TV and exits.
+            raise QbitError(
+                "qBittorrent is running but its Web UI isn't answering at "
+                f"{self.url}. Close qBittorrent, run `python -m couchcast "
+                "setup-qbittorrent`, and check qBittorrent's log."
+            )
+        if self._proc:
             log.warning("qBittorrent exited (code %s), restarting it", self._proc.returncode)
         port = urlparse(self.url).port or 8080
         args = [exe]
