@@ -32,6 +32,7 @@ class Source:
     name: str
     url: str
     apikey: str = ""
+    kind: str = "torznab"   # or "web": a site's search page, url contains {query}
 
 
 def _text(s) -> str:
@@ -69,7 +70,7 @@ class Search:
         if self.archive:
             jobs.append(self._archive_search(query))
         for src in self.sources:
-            jobs.append(self._torznab_search(src, query))
+            jobs.append(self._web_search(src, query) if src.kind == "web" else self._torznab_search(src, query))
         results = await asyncio.gather(*jobs, return_exceptions=True)
         sections, errors = [], []
         names = (["Internet Archive"] if self.archive else []) + [s.name for s in self.sources]
@@ -140,7 +141,7 @@ class Search:
         if root.tag == "error":
             raise RuntimeError(root.get("description") or f"error {root.get('code')}")
         r.raise_for_status()
-        groups: dict[str, dict] = {}
+        raws = []
         for item in root.iter("item"):
             attrs = {a.get("name"): a.get("value") for a in item.iter(f"{TORZNAB_NS}attr")}
             enc = item.find("enclosure")
@@ -148,24 +149,42 @@ class Search:
             name = item.findtext("title") or ""
             if not link or not name:
                 continue
-            size = int(attrs.get("size") or (enc.get("length") if enc is not None else 0) or item.findtext("size") or 0)
+            raws.append({"name": name, "link": link,
+                         "size": int(attrs.get("size") or (enc.get("length") if enc is not None else 0)
+                                     or item.findtext("size") or 0),
+                         "seeders": int(attrs.get("seeders") or 0), "peers": int(attrs.get("peers") or 0)})
+        return self._group(src, raws)
+
+    async def _web_search(self, src: Source, query: str) -> list[dict]:
+        """A site's own search page: collect the magnet links on it, or on the
+        result pages it links to. Names, sizes and seeders are read from the
+        page where it shows them."""
+        from . import websource
+        client = self.local_client if is_local(src.url) else self.client
+        raws = await websource.search(client, src.url, query)
+        return self._group(src, raws)
+
+    def _group(self, src: Source, raws: list[dict]) -> list[dict]:
+        """Releases -> titles (a movie, a season pack, an episode)."""
+        groups: dict[str, dict] = {}
+        for raw in raws:
+            name = raw["name"]
             kind, title, year, is_pack = classify(name)
             gkey = media.key(title, year if kind == "movie" else None)
             g = groups.setdefault(gkey, {
                 "id": f"src:{media.key(src.name)}:{gkey}", "title": title, "year": year, "art": None,
                 "kind": kind, "releases": [], "source": src.name})
+            if any(r["link"] == raw["link"] for r in g["releases"]):
+                continue
             g["releases"].append({
-                "name": name, "link": link, "size": size,
-                "seeders": int(attrs.get("seeders") or 0),
-                "peers": int(attrs.get("peers") or 0),
-                "resolution": resolution_from_name(name),
-                "kind": kind, "videos": 10 if is_pack else 1,
-                "source": src.name,
+                **raw, "resolution": resolution_from_name(name),
+                "kind": kind, "videos": 10 if is_pack else 1, "source": src.name,
             })
-        out = sorted(groups.values(), key=lambda g: -max(r["seeders"] for r in g["releases"]))
+        seeds = lambda g: max((r["seeders"] or 0) for r in g["releases"])  # noqa: E731
+        out = sorted(groups.values(), key=lambda g: -seeds(g))
         for g in out:
             n = len(g["releases"])
-            g["subtitle"] = f"{n} version{'s' if n != 1 else ''} · up to {max(r['seeders'] for r in g['releases'])} seeds"
+            g["subtitle"] = f"{n} version{'s' if n != 1 else ''}" + (f" · up to {seeds(g)} seeds" if seeds(g) else "")
             self._titles[g["id"]] = {**g, "fetched": time.time()}
         if len(self._titles) > 500:
             for k in sorted(self._titles, key=lambda k: self._titles[k]["fetched"])[:200]:

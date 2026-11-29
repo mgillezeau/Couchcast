@@ -95,18 +95,30 @@ class SourceManager:
         return out
 
     def as_sources(self) -> list[Source]:
-        return [Source(s.get("name") or "Source", s["url"], s.get("apikey", "")) for s in self.all()]
+        return [Source(s.get("name") or "Source", s["url"], s.get("apikey", ""), s.get("kind") or "torznab")
+                for s in self.all()]
 
-    async def add(self, name: str, url: str, apikey: str, auto: bool = False) -> dict:
+    async def add(self, name: str, url: str, apikey: str, auto: bool = False, kind: str = "torznab") -> dict:
         url = url.strip()
         if not url.startswith(("http://", "https://")):
             raise SourceError("the address should start with http:// or https://")
-        result = await test_source(url, apikey.strip())
+        result = await self.test(url, apikey.strip(), kind)
         saved = [s for s in self.saved() if s["url"] != url]
-        saved.append({"name": name.strip() or "Source", "url": url, "apikey": apikey.strip(), "auto": auto})
+        saved.append({"name": name.strip() or "Source", "url": url, "apikey": apikey.strip(), "auto": auto,
+                      "kind": kind})
         self.db.set_setting("sources", saved)
         self.status[url] = result
         return result
+
+    @staticmethod
+    async def test(url: str, apikey: str, kind: str) -> dict:
+        if kind == "web":
+            from . import websource
+            try:
+                return await websource.test(url)
+            except websource.WebSourceError as e:
+                raise SourceError(str(e)) from None
+        return await test_source(url, apikey)
 
     def remove(self, url: str) -> None:
         self.db.set_setting("sources", [s for s in self.saved() if s["url"] != url])
@@ -132,11 +144,12 @@ class SourceManager:
         sources = []
         for s in self.all():
             try:
-                st = await test_source(s["url"], s.get("apikey", ""))
+                st = await self.test(s["url"], s.get("apikey", ""), s.get("kind") or "torznab")
             except SourceError as e:
                 st = {"ok": False, "error": str(e)}
             self.status[s["url"]] = st
             sources.append({"name": s.get("name"), "url": s["url"], "from": s.get("from"),
+                            "kind": s.get("kind") or "torznab",
                             "jackett": bool(j and s["url"] == j["url"]), **st})
         return {
             "sources": sources,

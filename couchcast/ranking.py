@@ -18,6 +18,8 @@ DEFAULT_SPEED = 4_000_000          # bytes/s assumed until we've measured yours
 WEBSEED_SPEED = 3_000_000          # Internet Archive's own servers, roughly
 CONNECT_OVERHEAD = 8               # seconds to find peers / fetch metadata
 TYPICAL_RUNTIME = {"movie": 6600, "episode": 2700}
+# When a site doesn't say how big a file is, assume a typical size for its quality.
+TYPICAL_SIZE = {2160: 15e9, 1080: 3e9, 720: 1.3e9, 480: 0.7e9, 240: 0.3e9}
 
 _RES = [(re.compile(r"\b(2160p|4k|uhd)\b", re.I), 2160), (re.compile(r"\b1080[pi]\b", re.I), 1080),
         (re.compile(r"\b720p\b", re.I), 720),
@@ -61,14 +63,18 @@ def _fmt_secs(s: float) -> str:
 def assess(r: dict, speed: float, ready_bytes: int) -> dict:
     """Adds expected_speed, start_secs, finish_secs, bitrate, smooth to r."""
     seeds = r.get("seeders")
+    r["seeders_unknown"] = seeds is None and not r.get("webseed")
     if r.get("webseed"):
         swarm = min(speed, WEBSEED_SPEED)
+    elif r["seeders_unknown"]:
+        swarm = speed * 0.5   # the site doesn't say; assume a so-so swarm
     elif not seeds:
         swarm = 0.0
     else:
         # Diminishing returns: 500 seeds isn't ten times better than 50.
         swarm = speed * (1 - math.exp(-seeds / 12))
-    size = r.get("size") or 0
+    r["size_unknown"] = not r.get("size")
+    size = r.get("size") or TYPICAL_SIZE.get(r.get("resolution") or 480, 0.7e9) * max(1, r.get("videos", 1))
     runtime = r.get("duration") or TYPICAL_RUNTIME.get(r.get("kind", "movie"), 6600) * max(1, r.get("videos", 1))
     bitrate = size / runtime if runtime else 0
     r["expected_speed"] = swarm
@@ -107,6 +113,9 @@ def explain(r: dict) -> str:
         return "Nobody is sharing this right now"
     parts = [f"Starts in {_fmt_secs(r['start_secs'])}"]
     parts.append("plays smoothly" if r["smooth"] else "may pause while it catches up")
+    unknown = [w for w, k in (("size", "size_unknown"), ("seeders", "seeders_unknown")) if r.get(k)]
+    if unknown:
+        parts.append(f"a guess: the site doesn't show {' or '.join(unknown)}")
     return " · ".join(parts)
 
 

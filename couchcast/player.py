@@ -266,6 +266,21 @@ class Player:
         prop = {"sub": "sid", "audio": "aid"}[kind]
         await self._safe("set_property", prop, track_id if track_id is not None else "no")
 
+    async def toggle_subs(self) -> None:
+        """Captions on/off. Turning on picks English if there is one."""
+        sid = self.props.get("sid")
+        if sid not in (None, False, "no"):
+            await self._safe("set_property", "sid", "no")
+            await self._safe("show-text", "Subtitles off", 1200)
+            return
+        subs = [t for t in (self.props.get("track-list") or []) if t.get("type") == "sub"]
+        if not subs:
+            await self._safe("show-text", "No subtitles for this video", 1500)
+            return
+        pick = next((t for t in subs if (t.get("lang") or "").lower() in ("en", "eng")), subs[0])
+        await self._safe("set_property", "sid", pick["id"])
+        await self._safe("show-text", "Subtitles: ${sub}", 1500)
+
     async def add_subtitle(self, path: str) -> None:
         await self._safe("sub-add", path, "auto")
 
@@ -296,5 +311,6 @@ class Player:
                 not p.get("pause") and time.monotonic() - self._pos_changed_at > 1.5)),
             "cache_percent": p.get("cache-buffering-state"),
             "volume": p.get("volume"),
+            "subs_on": p.get("sid") not in (None, False, "no"),
             "tracks": tracks,
         }

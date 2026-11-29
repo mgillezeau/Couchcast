@@ -7,12 +7,16 @@ phone is the remote.
 - **Phone:** search for something to watch (or paste a magnet link). Pick a
   title and CouchCast recommends a version, balancing quality, size and how
   available it is. You see estimates like *"1080p · 2.1 GB · starts in ~20 s ·
-  plays smoothly"*. Tap **Watch now** and it starts on the TV.
+  plays smoothly"*. Tap **Download**; when it's ready to watch your phone
+  says so, with a **Play on TV** button. Nothing ever starts on the TV by
+  itself, so it won't cut off what's on.
 - **TV:** a full-screen home screen with Continue Watching, current downloads
   and a QR code for the phone. Videos play full screen in [mpv](https://mpv.io),
   which handles virtually any format, so there are no TV codec problems.
-- **Remote:** play/pause, ±10/30 s, a scrub bar, volume, and audio/subtitle
-  track pickers.
+- **Remote:** while something plays, Home shows it with the controls right
+  there: scrub bar, pause, back 10 s / forward 30 s, previous / next episode,
+  subtitles on/off, audio and subtitle tracks, **Jump to** a time, volume,
+  stop. On other tabs, tap the bar at the bottom for the same remote.
 - **A real library:** episodes are grouped into shows, even across torrents
   (a season pack plus a single episode you grabbed later end up in one show).
   Each show has a page with artwork, a description, season tabs and an episode
@@ -90,8 +94,14 @@ See `config.example.toml`. The ones you're most likely to change:
     ```
     CouchCast finds and connects it by itself (no API key to copy). Then add
     your sites in Jackett at `http://127.0.0.1:9117` on the PC.
-  - **Any other Torznab feed** (Prowlarr, …): add it under *Add another
-    source*. It's tested before it's saved. You can also list feeds in
+  - **A website:** under *Add a source → A website*. Search for anything on
+    the site, copy the address of the results page, and put `{query}` where
+    your search words were (e.g. `https://example.com/search?q={query}`).
+    CouchCast picks up the magnet links from the results page, or from the
+    result pages it links to, and reads size and seeders where the page shows
+    them. Sites that block automated visitors won't work.
+  - **Any Torznab feed** (Prowlarr, …): under *Add a source → Torznab feed*.
+    Sources are tested before they're saved. You can also list feeds in
     `config.toml` under `[[search.sources]]`.
 
   Results are grouped by title (a movie, a season pack, or an episode) and

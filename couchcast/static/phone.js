@@ -21,6 +21,9 @@ const I = {
   fwd: svg('<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/><text x="12" y="15.5" font-size="7" text-anchor="middle" fill="currentColor" stroke="none" font-weight="800">30</text>'),
   vol: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/>'),
   stop: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
+  prev: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6zM20 5.5v13a1 1 0 0 1-1.5.86L9 12.86a1 1 0 0 1 0-1.72l9.5-6.5A1 1 0 0 1 20 5.5z"/></svg>',
+  next: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM4 5.5v13a1 1 0 0 0 1.5.86l9.5-6.5a1 1 0 0 0 0-1.72L5.5 4.64A1 1 0 0 0 4 5.5z"/></svg>',
+  clock: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
   cc: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 10.5a2 2 0 1 0 0 3M17 10.5a2 2 0 1 0 0 3"/>'),
 };
 
@@ -59,12 +62,14 @@ const progBar = (p) => (p > 0 ? `<div class="prog"><i style="width:${p}%"></i></
 async function run(fn) {
   try { return await fn(); } catch (e) { toast(e.message); }
 }
-function toast(text) {
+function toast(text, playId = null) {
   const t = $("toast");
-  t.textContent = text;
+  t.innerHTML = playId ? `<span style="flex:1">${esc(text)}</span><button class="toast-play" data-play="${esc(playId)}">Play on TV</button>`
+    : esc(text);
+  t.classList.toggle("action", !!playId);
   t.classList.remove("hidden");
   clearTimeout(t._h);
-  t._h = setTimeout(() => t.classList.add("hidden"), 2600);
+  t._h = setTimeout(() => t.classList.add("hidden"), playId ? 12000 : 2600);
 }
 const player = (action, value, extra = {}) => run(() => api(`/api/player/${action}`, { value, ...extra }));
 
@@ -185,12 +190,13 @@ function continueCard(c) {
 function homeView() {
   const c = cat();
   const active = (S.items || []).filter((i) => i.progress < 1 && !i.missing);
+  const np = S.player.playing ? `<section class="section np-card"><div class="section-head"><h2>Now playing on TV</h2></div>${remoteHTML("h")}</section>` : "";
   if (!c.shows.length && !c.movies.length && !active.length) {
     return `<div class="empty-state"><div class="big">Nothing to watch yet</div>
-      Add a magnet link and it'll start on the TV as soon as it's ready.<br>
-      <button class="btn primary" data-open-add>Add something</button></div>`;
+      Search for something, or add a magnet link.<br>
+      <a class="btn primary" href="#/search" style="display:inline-block;text-decoration:none">Search</a></div>`;
   }
-  let html = "";
+  let html = np;
   const cw = c.continue.map(continueCard).filter(Boolean);
   if (cw.length) html += section("Continue Watching", `<div class="rail" data-rail="cw">${cw.join("")}</div>`);
   if (active.length) {
@@ -291,6 +297,7 @@ function dlRow(i) {
   const bar = i.progress < 1 ? `<div class="bar"><i class="buf" style="width:${f ? pct(f.buffered, f.size) : 0}%"></i><i style="width:${i.progress * 100}%"></i></div>` : "";
   return `<div class="row"><div class="meta"><div class="t">${esc(i.name)}${i.autoplay ? ' <span class="badge">AUTOPLAY</span>' : ""}</div>
     <div class="s">${sub}</div>${bar}</div>
+    ${ready ? `<button class="play-btn" data-play="${i.hash}:${f.index}" aria-label="Play on TV">${I.play.replace("<svg", '<svg width="18" height="18"')}</button>` : ""}
     <button class="round" data-dl-menu="${i.hash}" aria-label="Options">${I.more}</button></div>`;
 }
 
@@ -410,7 +417,7 @@ function addSheet() {
       <input id="add-input" placeholder="magnet:?xt=… or a .torrent link" enterkeyhint="go">
       <button class="btn primary" id="add-btn">Add</button>
     </form>
-    <label class="toggle"><input type="checkbox" id="autoplay" ${autoplayPref() ? "checked" : ""}> Play on TV as soon as it's ready</label>
+    <label class="toggle"><input type="checkbox" id="autoplay" ${autoplayPref() ? "checked" : ""}> Tell me when it's ready to watch</label>
     <div class="pad muted" style="font-size:13px;margin-top:14px">Looking for something to watch? <a class="link" href="#/search">Search</a></div>`, "add");
   const input = $("add-input");
   setTimeout(() => input.focus(), 260);
@@ -427,7 +434,7 @@ function addSheet() {
     $("add-btn").disabled = true;
     const ok = await run(async () => { await api("/api/add", { source: v, autoplay: $("autoplay").checked }); return true; });
     if (ok) {
-      toast($("autoplay").checked ? "Added. It'll start on the TV when ready" : "Added");
+      toast($("autoplay").checked ? "Added. You'll get a Play button when it's ready" : "Added");
       closeSheet();
     } else if ($("add-btn")) $("add-btn").disabled = false;
   };
@@ -443,7 +450,7 @@ const showAll = new Set();
 const EXAMPLES = ["Night of the Living Dead", "Charlie Chaplin", "Popeye", "His Girl Friday", "Nosferatu", "Film noir"];
 
 // ---------------------------------------------------------------- sources
-let sourcesData = null, sourcesLoading = false;
+let sourcesData = null, sourcesLoading = false, addKind = "web";
 const JACKETT_CMD = "irm https://raw.githubusercontent.com/mgillezeau/couchcast/main/windows/add-jackett.ps1 | iex";
 
 function loadSources() {
@@ -460,7 +467,7 @@ function sourcesView() {
   const row = (title, sub, extra = "") => `<div class="row"><div class="meta"><div class="t">${title}</div><div class="s">${sub}</div></div>${extra}</div>`;
   const status = (s) => !s.ok ? `<span style="color:var(--bad)">Not working: ${esc(s.error)}</span>`
     : s.sites === 0 ? `<span style="color:var(--warn)">Connected, but no sites added yet</span>`
-    : `<span style="color:var(--good)">Working</span>${s.sites ? ` · ${s.sites} site${s.sites === 1 ? "" : "s"}` : ""}`;
+    : `<span style="color:var(--good)">Working</span>${s.sites ? ` · ${s.sites} site${s.sites === 1 ? "" : "s"}` : ""}${s.kind === "web" ? " · website" : ""}`;
   let html = `<div style="height:${70}px"></div>`;
   html += section("Your sources", `<div class="list">
     ${d.archive ? row("Internet Archive", "Built in · public-domain and freely licensed films, TV and cartoons") : ""}
@@ -481,14 +488,19 @@ function sourcesView() {
       <div class="cmd" data-copy="${esc(JACKETT_CMD)}">${esc(JACKETT_CMD)}<span>Tap to copy</span></div>
       CouchCast connects to it by itself, then you add your sites in Jackett.`;
   }
-  html += section("More sites with Jackett", `<div class="pad summary" style="line-height:1.55">${jackett}</div>`);
-  html += section("Add another source", `<form class="src-form" id="src-form" autocomplete="off">
-      <input name="name" placeholder="Name, e.g. Prowlarr">
-      <input name="url" placeholder="Torznab feed address" inputmode="url" autocapitalize="off">
-      <input name="apikey" placeholder="API key" autocapitalize="off">
+  const web = addKind === "web";
+  html += section("Add a source", `<div class="seg"><button class="${web ? "on" : ""}" data-kind="web">A website</button>
+      <button class="${web ? "" : "on"}" data-kind="torznab">Torznab feed</button></div>
+    <form class="src-form" id="src-form" autocomplete="off">
+      <input name="name" placeholder="${web ? "Name, e.g. the site's name" : "Name, e.g. Prowlarr"}">
+      <input name="url" placeholder="${web ? "https://…/search?q={query}" : "Torznab feed address"}" inputmode="url" autocapitalize="off" autocorrect="off">
+      ${web ? "" : `<input name="apikey" placeholder="API key" autocapitalize="off" autocorrect="off">`}
       <button class="btn primary" id="src-add">Test and add</button>
     </form>
-    <div class="pad muted" style="font-size:12.5px;margin-top:8px">Any Torznab feed works (Prowlarr, Jackett, and others). Addresses like http://127.0.0.1:… mean the PC itself.</div>`);
+    <div class="pad muted" style="font-size:12.5px;margin-top:10px;line-height:1.55">${web
+      ? `On the site, search for anything, then copy the address of the results page and put <b>{query}</b> where your search words were. For example, if searching for <i>cats</i> gives <i>https://example.com/search?q=cats</i>, enter <i>https://example.com/search?q={query}</i>. CouchCast picks up the magnet links from the results.`
+      : `For Prowlarr, Jackett and other Torznab feeds. Addresses like http://127.0.0.1:… mean the PC itself.`}</div>`);
+  html += section("Or: many sites at once with Jackett", `<div class="pad summary" style="line-height:1.55">${jackett}</div>`);
   return html;
 }
 
@@ -538,21 +550,22 @@ function loadTitle(id) {
     .finally(() => { loading.delete("t:" + id); render(true); });
 }
 
-const avail = (r) => (r.webseed ? "Always available" : `${r.seeders} seed${r.seeders === 1 ? "" : "s"}`);
+const avail = (r) => (r.webseed ? "Always available" : r.seeders == null ? "Seeders unknown"
+  : `${r.seeders} seed${r.seeders === 1 ? "" : "s"}`);
+const sizeText = (r) => (r.size_unknown ? "size unknown" : fmtBytes(r.size));
 const TAGS = { recommended: "★ Recommended", faster: "Faster to start", best: "Best quality" };
 
 function pickCard(t, r, i) {
   const big = r.tag === "recommended";
-  const noRoom = S.storage && r.size > S.storage.free;
+  const noRoom = S.storage && !r.size_unknown && r.size > S.storage.free;
   return `<div class="pick ${big ? "rec" : ""}">
     <div class="pick-tag">${TAGS[r.tag]}</div>
-    <div class="pick-q">${esc(r.quality)} · ${fmtBytes(r.size)}</div>
+    <div class="pick-q">${esc(r.quality)} · ${sizeText(r)}</div>
     <div class="pick-why ${r.smooth ? "" : "warn"}">${esc(r.why)}</div>
     ${noRoom ? `<div class="pick-why warn">Not enough free space (${fmtBytes(S.storage.free)} free)</div>` : ""}
     <div class="pick-src">${esc(avail(r))} · ${esc(r.name)}</div>
     <div class="pick-btns">
-      <button class="btn ${big ? "primary" : ""}" data-get="${i}" data-auto="1">${I.play.replace("<svg", '<svg width="16" height="16" style="vertical-align:-3px"')} Watch now</button>
-      ${big ? `<button class="btn" data-get="${i}" data-auto="0">Download for later</button>` : ""}
+      <button class="btn ${big ? "primary" : ""}" data-get="${i}" data-auto="1">${I.download.replace("<svg", '<svg width="16" height="16" style="vertical-align:-3px"')} Download</button>
     </div></div>`;
 }
 
@@ -577,7 +590,7 @@ function titleView(id) {
   html += `<button class="link pad" data-all="${esc(id)}" style="margin:6px 0 4px">${open ? "Hide" : "Show"} all ${rels.length} versions</button>`;
   if (open) {
     html += `<div class="list">${rels.map((r, i) => `<div class="row">
-        <div class="meta"><div class="t">${esc(r.quality)} · ${fmtBytes(r.size)}${r.tag ? ` <span class="badge good">${esc(TAGS[r.tag].replace("★ ", ""))}</span>` : ""}</div>
+        <div class="meta"><div class="t">${esc(r.quality)} · ${sizeText(r)}${r.tag ? ` <span class="badge good">${esc(TAGS[r.tag].replace("★ ", ""))}</span>` : ""}</div>
           <div class="s">${esc(avail(r))} · ${esc(r.why)}</div>
           <div class="s" style="font-size:11.5px;word-break:break-all">${esc(r.name)}</div></div>
         <button class="btn" data-get="${i}" data-auto="1" ${r.junk || !r.expected_speed ? "disabled" : ""}>Get</button></div>`).join("")}</div>`;
@@ -602,55 +615,96 @@ async function getRelease(btn) {
   });
   btn.disabled = false;
   if (!ok) return;
-  if (auto) {
-    toast(rel.start_secs ? `Starting. It'll play on the TV in about ${Math.max(10, Math.round(rel.start_secs / 5) * 5)} s` : "Starting…");
-    location.hash = "#/";
-  } else {
-    toast("Downloading. It'll be in your library");
-  }
+  toast(rel.start_secs
+    ? `Downloading. Ready to watch in about ${Math.max(10, Math.round(rel.start_secs / 5) * 5)} s, and you'll get a Play button`
+    : "Downloading. You'll get a Play button when it's ready");
 }
 
 // ---------------------------------------------------------------- remote
-function remoteSheet() {
-  const p = S.player;
-  if (!p.playing) return;
-  const c = p.current || {};
-  openSheet(`<div class="remote">
+function remoteHTML(k) {
+  const p = S.player, c = p.current || {};
+  return `<div class="remote" id="${k}-remote">
       ${art("wide", c.art || c.poster, c.item_id || c.title, c.show || c.title)}
-      <div class="t" id="r-title"></div><div class="s" id="r-sub"></div>
-      <input type="range" class="seek" id="r-seek" min="0" max="100" value="0">
-      <div class="times"><span id="r-pos"></span><span id="r-dur"></span></div>
+      <div class="t">${esc(c.show || c.title || "")}</div>
+      <div class="s"><span>${esc(c.subtitle || "")}</span><span class="buffering hidden" id="${k}-buf">BUFFERING</span></div>
+      <input type="range" class="seek" id="${k}-seek" data-seek min="0" max="100" value="0" aria-label="Position">
+      <div class="times"><span id="${k}-pos"></span><span id="${k}-dur"></span></div>
       <div class="controls">
+        <button data-act="prev" id="${k}-prev" aria-label="Previous episode">${I.prev}</button>
         <button data-act="seek" data-v="-10" aria-label="Back 10 seconds">${I.rew}</button>
-        <button class="big" data-act="toggle" id="r-toggle" aria-label="Play or pause"></button>
+        <button class="big" data-act="toggle" id="${k}-toggle" aria-label="Play or pause"></button>
         <button data-act="seek" data-v="30" aria-label="Forward 30 seconds">${I.fwd}</button>
+        <button data-act="next" id="${k}-next" aria-label="Next episode">${I.next}</button>
       </div>
-      <div class="vol">${I.vol}<input type="range" id="r-vol" min="0" max="130" step="5" aria-label="Volume"></div>
-      <div class="row2"><button class="btn" data-tracks>${"Audio & subtitles"}</button><button class="btn" data-act="stop">Stop</button></div>
-    </div>`, "remote");
-  const seek = $("r-seek"), vol = $("r-vol");
-  seek.oninput = () => { seeking = true; $("r-pos").textContent = fmtTime(+seek.value); };
-  seek.onchange = () => { player("seek_abs", +seek.value); setTimeout(() => (seeking = false), 900); };
-  vol.oninput = () => { volDrag = true; player("volume", +vol.value); };
-  vol.onchange = () => setTimeout(() => (volDrag = false), 900);
-  updateRemote();
+      <div class="remote-btns">
+        <button class="btn" data-act="subs" id="${k}-subs">${I.cc} <span>Subtitles</span></button>
+        <button class="btn" data-tracks>Audio &amp; subtitle tracks</button>
+        <button class="btn" data-jump>${I.clock} Jump to…</button>
+        <button class="btn" data-act="stop">${I.stop} Stop</button>
+      </div>
+      <div class="vol">${I.vol}<input type="range" id="${k}-vol" data-vol min="0" max="130" step="5" aria-label="Volume"></div>
+    </div>`;
+}
+
+function updateRemoteEls(k) {
+  const p = S.player;
+  const el = (x) => document.getElementById(`${k}-${x}`);
+  if (!el("remote") || !p.playing) return;
+  el("toggle").innerHTML = p.paused ? I.play : I.pause;
+  el("buf").classList.toggle("hidden", !p.buffering);
+  if (!seeking) {
+    el("seek").max = Math.max(1, Math.floor(p.duration || 0));
+    el("seek").value = Math.floor(p.position || 0);
+    el("pos").textContent = fmtTime(p.position);
+  }
+  el("dur").textContent = fmtTime(p.duration);
+  if (!volDrag && p.volume != null) el("vol").value = p.volume;
+  el("subs").classList.toggle("on", !!p.subs_on);
+  el("subs").querySelector("span").textContent = p.subs_on ? "Subtitles on" : "Subtitles off";
+  el("prev").disabled = !p.prev;
+  el("next").disabled = !p.next;
+  el("prev").title = p.prev || "";
+  el("next").title = p.next || "";
+}
+
+function remoteSheet() {
+  if (!S.player.playing) return;
+  openSheet(remoteHTML("r"), "remote");
+  updateRemoteEls("r");
 }
 
 function updateRemote() {
-  if (sheetKind !== "remote") return;
-  const p = S.player;
-  if (!p.playing) return closeSheet();
-  const c = p.current || {};
-  $("r-title").textContent = c.show || c.title || "";
-  $("r-sub").innerHTML = esc(c.subtitle || "") + (p.buffering ? `<span class="buffering">BUFFERING</span>` : "");
-  $("r-toggle").innerHTML = p.paused ? I.play : I.pause;
-  if (!seeking) {
-    $("r-seek").max = Math.max(1, Math.floor(p.duration || 0));
-    $("r-seek").value = Math.floor(p.position || 0);
-    $("r-pos").textContent = fmtTime(p.position);
+  if (sheetKind === "remote") {
+    if (!S.player.playing) closeSheet();
+    else updateRemoteEls("r");
   }
-  $("r-dur").textContent = fmtTime(p.duration);
-  if (!volDrag && p.volume != null) $("r-vol").value = p.volume;
+  updateRemoteEls("h");
+}
+
+// Scrubbing and volume, for both the Home card and the full remote.
+document.addEventListener("input", (e) => {
+  if (e.target.matches("[data-seek]")) {
+    seeking = true;
+    const k = e.target.id.split("-")[0];
+    document.getElementById(`${k}-pos`).textContent = fmtTime(+e.target.value);
+  } else if (e.target.matches("[data-vol]")) {
+    volDrag = true;
+    player("volume", +e.target.value);
+  }
+});
+document.addEventListener("change", (e) => {
+  if (e.target.matches("[data-seek]")) {
+    player("seek_abs", +e.target.value);
+    setTimeout(() => (seeking = false), 900);
+  } else if (e.target.matches("[data-vol]")) {
+    setTimeout(() => (volDrag = false), 900);
+  }
+});
+
+function parseTime(text) {
+  const parts = String(text).trim().split(/[:.\s]+/).filter(Boolean).map(Number);
+  if (!parts.length || parts.some(isNaN)) return null;
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
 }
 
 function tracksSheet() {
@@ -666,14 +720,14 @@ function tracksSheet() {
 
 function renderMini() {
   const p = S.player;
-  const show = p && p.playing;
+  const show = p && p.playing && route().name !== "home";
   document.body.classList.toggle("has-mini", !!show);
   $("mini").classList.toggle("hidden", !show);
   if (!show) return;
   const c = p.current || {};
   const html = `${art("", c.art || c.poster, c.item_id || c.title, "")}
     <div class="meta"><div class="t">${esc(c.show || c.title || "")}</div>
-      <div class="s">${esc(c.subtitle || "")}${p.buffering ? `<span class="buffering">BUFFERING</span>` : ""}</div></div>
+      <div class="s">${p.buffering ? `<span class="buffering" style="margin:0 6px 0 0">BUFFERING</span>` : ""}Tap for the remote</div></div>
     <button data-act="toggle" aria-label="Play or pause">${p.paused ? I.play : I.pause}</button>
     <div class="line"><i style="width:${pct(p.position, p.duration)}%"></i></div>`;
   if ($("mini")._html !== html) { $("mini").innerHTML = html; $("mini")._html = html; }
@@ -682,6 +736,16 @@ $("mini").onclick = (e) => { if (!e.target.closest("[data-act]")) remoteSheet();
 
 // ---------------------------------------------------------------- actions (event delegation)
 document.addEventListener("click", async (e) => {
+  if (e.target.closest("[data-jump]")) {
+    const p = S.player;
+    const v = prompt(`Jump to what time? (e.g. 1:05:30 or 42:10)${p.duration ? `\nLength: ${fmtTime(p.duration)}` : ""}`);
+    const secs = v == null ? null : parseTime(v);
+    if (secs != null) player("seek_abs", secs);
+    else if (v) toast("Use a time like 42:10");
+    return;
+  }
+  const kindBtn = e.target.closest("[data-kind]");
+  if (kindBtn) { addKind = kindBtn.dataset.kind; return render(true); }
   const src = e.target.closest("[data-src-remove],[data-jackett],[data-copy]");
   if (src) {
     if (src.dataset.copy) {
@@ -770,8 +834,12 @@ document.addEventListener("submit", async (e) => {
     const f = new FormData(e.target);
     $("src-add").disabled = true;
     $("src-add").textContent = "Testing…";
-    const ok = await run(() => api("/api/sources/add", { name: f.get("name"), url: f.get("url"), apikey: f.get("apikey") }));
-    if (ok) { toast(ok.sites === 0 ? "Added, but it has no sites yet" : "Source added"); for (const k in searchCache) delete searchCache[k]; }
+    const ok = await run(() => api("/api/sources/add", { name: f.get("name"), url: f.get("url"), apikey: f.get("apikey") || "", kind: addKind }));
+    if (ok) {
+      toast(ok.sites === 0 ? "Added, but it has no sites yet"
+        : ok.results === 0 ? "Added, but a test search found nothing. Check the address" : "Source added");
+      for (const k in searchCache) delete searchCache[k];
+    }
     sourcesData = null;
     render(true);
     return;
@@ -806,7 +874,7 @@ function render(force = false) {
 
   for (const t of S.toasts || []) {
     if (t.id > lastToast) {
-      if (lastToast) toast(t.text);
+      if (lastToast) toast(t.text, t.play);
       lastToast = t.id;
     }
   }

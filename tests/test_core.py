@@ -72,3 +72,13 @@ def test_trusted_pieces_keep_neighbours_complete():
     st.trusted = {3}
     assert st.has_range(a, 0, 349)
     assert st.buffered(a) == 350
+
+
+def test_website_source_reads_table_rows():
+    from couchcast.websource import magnets_in
+    page = """<table><tr><th>Name</th><th></th><th>Size</th><th>Seeders</th></tr>
+      <tr><td><a href="/t/1">Some.Film.2001.1080p</a></td><td><a href="magnet:?xt=urn:btih:abc&amp;dn=Some.Film.2001.1080p">m</a></td>
+      <td>2.1 GB</td><td>340</td></tr></table>"""
+    (r,) = magnets_in(page)
+    assert r["name"] == "Some.Film.2001.1080p" and r["seeders"] == 340 and 2.0e9 < r["size"] < 2.4e9
+    assert r["link"].startswith("magnet:?xt=urn:btih:abc&dn=")

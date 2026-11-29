@@ -212,8 +212,8 @@ class CouchCast:
     def kick(self) -> None:
         self._kick.set()
 
-    def toast(self, text: str) -> None:
-        self.toasts.append({"id": time.time(), "text": text})
+    def toast(self, text: str, play: str | None = None) -> None:
+        self.toasts.append({"id": time.time(), "text": text, "play": play})
         self.toasts = self.toasts[-5:]
 
     # playback ----------------------------------------------------------------
@@ -251,6 +251,8 @@ class CouchCast:
         self.kick()
 
     async def _autoplay(self) -> None:
+        """Tell the phone when something you asked for is ready to watch.
+        Never starts playback by itself: that could cut off whatever is on."""
         for item in self.db.items():
             if not item["autoplay"]:
                 continue
@@ -262,10 +264,10 @@ class CouchCast:
             f = st.file(idx)
             if f and self.library.is_ready(st, f):
                 self.db.set_item(h, autoplay=0)
-                if self.player.state()["playing"]:
-                    self.toast(f"{pretty_title(PurePath(f.name).name)} is ready to play")
-                else:
-                    await self.play(h, idx)
+                info = self.catalog.locate(h, idx) or {}
+                name = " · ".join(x for x in (info.get("title"), info.get("subtitle")) if x) \
+                    or pretty_title(PurePath(f.name).name)
+                self.toast(f"Ready to watch: {name}", play=f"{h}:{idx}")
 
     async def _on_player_event(self, event: str, msg: dict) -> None:
         if event == "end-file":
@@ -334,6 +336,10 @@ class CouchCast:
         snap["catalog"] = self.catalog.build()
         snap["metadata_enabled"] = self.metadata.enabled
         snap["player"] = self.player.state()
+        cur = self.player.current if snap["player"]["playing"] else None
+        info = self.catalog.locate(cur["hash"], cur["index"], snap["catalog"]) if cur else None
+        snap["player"]["next"] = info and info.get("next_label")
+        snap["player"]["prev"] = info and info.get("prev_label")
         snap["toasts"] = self.toasts
         snap["lan_url"] = self.lan_url
         snap["search_enabled"] = bool(self.cfg.search.archive or self.search.sources)
@@ -505,6 +511,15 @@ def create_app(cfg: Config, headless_player: bool = False) -> FastAPI:
             await p.cycle(action.split("_")[1])
         elif action == "track":
             await p.set_track(b["kind"], v)
+        elif action == "subs":
+            await p.toggle_subs()
+        elif action in ("next", "prev"):
+            cur = p.current
+            info = cc.catalog.locate(cur["hash"], cur["index"]) if cur else None
+            target = info and info.get(action)
+            if not target:
+                raise HTTPException(404, "No next episode" if action == "next" else "No previous episode")
+            await cc.play(*target, from_start=False)
         else:
             raise HTTPException(404, "unknown action")
         await asyncio.sleep(0.05)
@@ -571,7 +586,9 @@ def create_app(cfg: Config, headless_player: bool = False) -> FastAPI:
     async def add_source(req: Request):
         b = await body(req)
         try:
-            result = await cc.sources.add(str(b.get("name") or ""), str(b.get("url") or ""), str(b.get("apikey") or ""))
+            kind = "web" if b.get("kind") == "web" else "torznab"
+            result = await cc.sources.add(str(b.get("name") or ""), str(b.get("url") or ""),
+                                          str(b.get("apikey") or ""), kind=kind)
         except SourceError as e:
             raise HTTPException(400, f"That source didn't work: {e}")
         cc.reload_sources()

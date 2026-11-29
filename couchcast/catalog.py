@@ -195,13 +195,17 @@ class Catalog:
             for i, e in enumerate(s["episodes"]):
                 if e["id"] == fid:
                     nxt = s["episodes"][i + 1] if i + 1 < len(s["episodes"]) else None
+                    prv = s["episodes"][i - 1] if i > 0 else None
                     return {"kind": "show", "id": s["id"], "title": s["title"],
                             "subtitle": f"{e['code']} · {e['title']}", "art": e["still"] or s["poster"],
                             "poster": s["poster"], "next": nxt and (nxt["hash"], nxt["index"]),
-                            "next_label": nxt and f"{nxt['code']} · {nxt['title']}"}
+                            "next_label": nxt and f"{nxt['code']} · {nxt['title']}",
+                            "prev": prv and (prv["hash"], prv["index"]),
+                            "prev_label": prv and f"{prv['code']} · {prv['title']}"}
         for m in cat["movies"]:
             if m["id"] == fid:
                 return {"kind": "movie", "id": m["id"], "title": m["title"],
                         "subtitle": str(m["year"] or ""), "art": m["backdrop"] or m["poster"],
-                        "poster": m["poster"], "next": None, "next_label": None}
+                        "poster": m["poster"], "next": None, "next_label": None,
+                        "prev": None, "prev_label": None}
         return None
