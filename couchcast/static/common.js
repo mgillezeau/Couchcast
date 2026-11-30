@@ -91,7 +91,7 @@ export function statusText(item) {
   if (item.dlspeed) parts.push(`${fmtBytes(item.dlspeed)}/s`);
   const eta = fmtEta(item.eta);
   if (eta) parts.push(eta);
-  parts.push(item.http ? "from the Internet Archive" : `${item.seeds} seeds`);
+  parts.push(item.http ? "direct download" : `${item.seeds} seeds`);
   if (item.state.includes("stalled") && !item.dlspeed) parts.push("stalled");
   return parts.join(" · ");
 }

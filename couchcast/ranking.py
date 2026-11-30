@@ -15,7 +15,7 @@ import math
 import re
 
 DEFAULT_SPEED = 4_000_000          # bytes/s assumed until we've measured yours
-WEBSEED_SPEED = 3_000_000          # Internet Archive's own servers, roughly
+WEBSEED_SPEED = 3_000_000          # a web server's speed, roughly
 CONNECT_OVERHEAD = 8               # seconds to find peers / fetch metadata
 TYPICAL_RUNTIME = {"movie": 6600, "episode": 2700}
 # When a site doesn't say how big a file is, assume a typical size for its quality.

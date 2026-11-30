@@ -30,7 +30,7 @@ class PlayerConfig:
 
 @dataclass
 class SearchConfig:
-    archive: bool = True            # built-in Internet Archive search
+    archive: bool = False           # no longer used; kept so older config.toml files still load
     max_resolution: int = 1080      # "Recommended" won't go above this
     sources: list[dict] = field(default_factory=list)  # [{name, url, apikey}] Torznab feeds
     torznab_url: str = ""           # older single-source form, still accepted

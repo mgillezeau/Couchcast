@@ -447,7 +447,6 @@ function autoplayPref() {
 const searchCache = {};   // query -> response
 const titleCache = {};    // title id -> ranked title
 const showAll = new Set();
-const EXAMPLES = ["Night of the Living Dead", "Charlie Chaplin", "Popeye", "His Girl Friday", "Nosferatu", "Film noir"];
 
 // ---------------------------------------------------------------- sources
 let sourcesData = null, sourcesLoading = false, addKind = "web";
@@ -470,7 +469,7 @@ function sourcesView() {
     : `<span style="color:var(--good)">Working</span>${s.sites ? ` · ${s.sites} site${s.sites === 1 ? "" : "s"}` : ""}${s.kind === "web" ? " · website" : ""}`;
   let html = `<div style="height:${70}px"></div>`;
   html += section("Your sources", `<div class="list">
-    ${d.archive ? row("Internet Archive", "Built in · public-domain and freely licensed films, TV and cartoons") : ""}
+    ${d.sources.length ? "" : row("No sources yet", "Add a website or a feed below, or connect Jackett, to search from your phone")}
     ${d.sources.map((s) => row(esc(s.name), status(s) + (s.from === "config" ? " · set in config.toml" : ""),
       s.from === "app" ? `<button class="btn small" data-src-remove="${esc(s.url)}">Remove</button>` : "")).join("")}
   </div>`);
@@ -509,9 +508,9 @@ function searchView(q) {
       <input id="search-input" type="search" placeholder="Movies, shows, cartoons…" value="${esc(q || "")}" enterkeyhint="search">
     </form>`;
   if (!q) {
-    return `${box}<div class="pad muted" style="margin:18px 0 10px;font-size:14px">Searching ${esc((S.search_sources || []).join(", ") || "nothing yet")} ·
-        <a class="link" href="#/sources">Manage sources</a></div>
-      <div class="pad" style="display:flex;flex-wrap:wrap;gap:8px">${EXAMPLES.map((x) => `<a class="chip" href="#/search/${encodeURIComponent(x)}">${esc(x)}</a>`).join("")}</div>`;
+    const names = (S.search_sources || []).join(", ");
+    return `${box}<div class="pad muted" style="margin:18px 0 10px;font-size:14px">${names ? `Searching ${esc(names)}` : "No sources to search yet"} ·
+        <a class="link" href="#/sources">${names ? "Manage sources" : "Add a source"}</a></div>`;
   }
   const res = searchCache[q];
   if (!res) {
@@ -596,8 +595,7 @@ function titleView(id) {
         <button class="btn" data-get="${i}" data-auto="1" ${r.junk || !r.expected_speed ? "disabled" : ""}>Get</button></div>`).join("")}</div>`;
   }
   html += `<div class="pad muted" style="font-size:12px;margin-top:16px;line-height:1.5">
-    Estimates use ${t.speed_measured ? `your measured download speed (~${speed})` : `an assumed ~${speed} until CouchCast has measured your connection`}.
-    ${t.page ? `<br><a class="link" href="${esc(t.page)}" target="_blank" rel="noopener">View on the Internet Archive</a>` : ""}</div>`;
+    Estimates use ${t.speed_measured ? `your measured download speed (~${speed})` : `an assumed ~${speed} until CouchCast has measured your connection`}.</div>`;
   return html;
 }
 
@@ -609,8 +607,7 @@ async function getRelease(btn) {
   const auto = btn.dataset.auto === "1";
   btn.disabled = true;
   const ok = await run(async () => {
-    await api("/api/add", { source: rel.link, files: rel.files || null, direct: rel.direct || null,
-                            autoplay: auto, title: t.title, year: t.year });
+    await api("/api/add", { source: rel.link, files: rel.files || null, autoplay: auto, title: t.title, year: t.year });
     return true;
   });
   btn.disabled = false;

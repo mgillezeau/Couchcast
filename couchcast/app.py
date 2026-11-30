@@ -13,7 +13,6 @@ import socket
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePath
-from urllib.parse import unquote
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -27,7 +26,6 @@ from .library import Library, pretty_title
 from .metadata import Metadata
 from .player import Player
 from .qbit import Qbit, QbitError
-from .httpdl import http_id
 from .ranking import rank
 from .search import Search
 from .sources import SourceError, SourceManager
@@ -72,7 +70,7 @@ class CouchCast:
         self._last_payload = ""
         self._storage: tuple[float, dict] | None = None
         self.sources = SourceManager(self.db, cfg.search.all_sources())
-        self.search = Search(self.sources.as_sources(), cfg.search.archive)
+        self.search = Search(self.sources.as_sources())
         self.player = Player(find_mpv(cfg), cfg.player.fullscreen, cfg.player.extra_args,
                              headless=headless_player)
         self.player.on_event(self._on_player_event)
@@ -163,20 +161,7 @@ class CouchCast:
         return s["bps"] * 0.9 ** days
 
     async def add(self, source: str, autoplay: bool, files: list[str] | None = None,
-                  direct: dict | None = None, hint: dict | None = None) -> str:
-        if direct:
-            base = direct.get("base_url", "")
-            if not base.startswith("https://archive.org/download/") or not direct.get("files"):
-                raise QbitError("Direct downloads are only for the Internet Archive")
-            dfiles = [{"name": str(f["name"]), "size": int(f["size"])} for f in direct["files"]]
-            if any(".." in PurePath(f["name"]).parts or PurePath(f["name"]).is_absolute() for f in dfiles):
-                raise QbitError("Bad file name")
-            folder = unquote(base.rstrip("/").rsplit("/", 1)[-1])
-            hid = http_id(base + "|" + "|".join(f["name"] for f in dfiles))
-            # Save under a folder per item, like a torrent would.
-            dfiles = [{"name": f"{folder}/{f['name']}", "size": f["size"], "remote": f["name"]} for f in dfiles]
-            name = (hint or {}).get("title") or folder
-            return await self.library.add_direct(hid, name, base, dfiles, autoplay, hint)
+                  hint: dict | None = None) -> str:
         torrent = None
         if source.startswith("http"):
             source, torrent = await self._fetch_torrent(source)
@@ -342,9 +327,8 @@ class CouchCast:
         snap["player"]["prev"] = info and info.get("prev_label")
         snap["toasts"] = self.toasts
         snap["lan_url"] = self.lan_url
-        snap["search_enabled"] = bool(self.cfg.search.archive or self.search.sources)
-        snap["search_sources"] = (["Internet Archive"] if self.cfg.search.archive else []) + \
-            [s.name for s in self.search.sources]
+        snap["search_enabled"] = bool(self.search.sources)
+        snap["search_sources"] = [s.name for s in self.search.sources]
         snap["speed"] = self.connection_speed()
         snap["storage"] = self.storage()
         snap["download_dir"] = str(self.cfg.download_dir)
@@ -448,14 +432,13 @@ def create_app(cfg: Config, headless_player: bool = False) -> FastAPI:
     async def add(req: Request):
         b = await body(req)
         source = (b.get("source") or "").strip()
-        if not b.get("direct") and not (source.startswith("magnet:") or source.startswith("http")):
+        if not (source.startswith("magnet:") or source.startswith("http")):
             raise HTTPException(400, "Paste a magnet link or a .torrent URL")
         hint = None
         if b.get("title"):
             hint = {"title": str(b["title"])[:200], "year": b.get("year") if isinstance(b.get("year"), int) else None}
         try:
-            h = await cc.add(source, bool(b.get("autoplay", True)), b.get("files") or None,
-                             b.get("direct") or None, hint)
+            h = await cc.add(source, bool(b.get("autoplay", True)), b.get("files") or None, hint)
         except QbitError as e:
             raise HTTPException(502, str(e))
         except httpx.HTTPError as e:
@@ -580,7 +563,7 @@ def create_app(cfg: Config, headless_player: bool = False) -> FastAPI:
 
     @app.get("/api/sources")
     async def sources():
-        return {"archive": cfg.search.archive, **await cc.sources.overview()}
+        return await cc.sources.overview()
 
     @app.post("/api/sources/add")
     async def add_source(req: Request):

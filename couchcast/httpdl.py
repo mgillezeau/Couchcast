@@ -1,4 +1,6 @@
-"""Direct HTTPS downloads, used for Internet Archive titles.
+"""Direct HTTPS downloads. Nothing starts new ones any more (they were for
+Internet Archive titles, whose search has been removed); this stays so that
+ones already in a library keep playing, resuming and deleting properly.
 
 The Archive's "torrents" are really its own web servers behind a torrent
 wrapper, and those torrents break at file boundaries (pieces shared with

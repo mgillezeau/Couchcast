@@ -1,4 +1,4 @@
-"""Search sources beyond the built-in Internet Archive: Torznab feeds from
+"""Search sources: Torznab feeds from
 config.toml, ones added in the phone app, and Jackett, found and connected
 automatically when it's installed on this PC."""
 

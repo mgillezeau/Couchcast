@@ -73,7 +73,6 @@ See `config.example.toml`. The ones you're most likely to change:
 |---|---|
 | `download_dir` | Where videos go |
 | `ready_bytes` | How much of the start of a video must be downloaded before it plays (default 40 MB). Raise it if playback stalls early |
-| `[search] archive` | Built-in search of the Internet Archive (on by default) |
 | `[search] max_resolution` | Highest resolution **Recommended** will pick (default 1080; 2160 allows 4K) |
 | `[[search.sources]]` | Add your own sources: any Torznab feed (Prowlarr, Jackett…), as many as you like. Their results get the same recommendations |
 | `[player] extra_args` | Extra mpv options, e.g. `["--hwdec=d3d11va"]` |
@@ -81,12 +80,8 @@ See `config.example.toml`. The ones you're most likely to change:
 
 ## Search and recommendations
 
-- **Built in:** the [Internet Archive](https://archive.org), with public-domain
-  and freely licensed films, classic TV, cartoons and documentaries. No setup,
-  no account. Archive titles download straight from the Archive's servers
-  (not BitTorrent). That's faster, it fetches only the version you picked, and
-  you can jump anywhere in the video right away.
-- **Your own sources:** in the phone app, **Search → Manage sources**.
+- **Sources:** Search looks in the sources you add; there are none to begin
+  with. Add them in the phone app under **Search → Manage sources**.
   - **Jackett** searches the sites you choose, all at once. Install it by
     pasting this into PowerShell on the PC:
     ```powershell
@@ -105,7 +100,7 @@ See `config.example.toml`. The ones you're most likely to change:
     `config.toml` under `[[search.sources]]`.
 
   Results are grouped by title (a movie, a season pack, or an episode) and
-  ranked the same way as the Archive's.
+  every source's results are ranked the same way.
 - **How "Recommended" is chosen:** each version gets an estimate of how long
   it takes to start (size, seeders, and your download speed, which CouchCast
   measures from your real downloads) and whether it will play without pausing

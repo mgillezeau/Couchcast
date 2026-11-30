@@ -27,14 +27,12 @@ fullscreen = true
 extra_args = []        # e.g. ["--hwdec=d3d11va"]
 
 [search]
-# Built-in search of the Internet Archive (public-domain and freely licensed
-# films, classic TV, cartoons, documentaries). No setup needed.
-archive = true
 # "Recommended" picks the best version up to this resolution that starts fast
 # and plays smoothly on your connection. 2160 allows 4K.
 max_resolution = 1080
 
-# Add your own sources: any Torznab feed (Prowlarr, Jackett, ...). Results
+# Search has no sources until you add some: in the phone app under
+# Search > Manage sources, or here. Any Torznab feed (Prowlarr, Jackett, ...). Results
 # from every source are ranked the same way. Copy this block per source.
 # [[search.sources]]
 # name = "Prowlarr"
