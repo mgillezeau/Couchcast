@@ -63,6 +63,19 @@ the first time it starts, without downloading anything again.)
 (in `%LOCALAPPDATA%\CouchCast\app`). Logs are in
 `%LOCALAPPDATA%\CouchCast\couchcast.log`.
 
+### Updates
+CouchCast looks for a new release a few times a day and installs it by itself
+once nothing has played for 20 minutes; downloads carry on while it restarts
+(about a minute). The phone app's **Settings** (the gear) shows your version
+and has **Update now**. Every update keeps the version before it: if the new
+one doesn't start, the old one is put back automatically and the phone says
+so. To go back yourself, run `windows\rollback.ps1`. Set `auto = false` under
+`[updates]` in `config.toml` to update only when you tap the button.
+
+Releasing (for developers): change `VERSION`, commit, then
+`git tag v1.2.3 && git push origin main v1.2.3`. The release appears only if
+the tests pass on a clean Windows machine.
+
 ### When something's wrong
 CouchCast checks itself and says what's wrong in plain words at the top of the
 phone app and on the TV: downloads not working, the video player missing, the

@@ -1,0 +1,43 @@
+name: Release
+
+# To release: change VERSION (say to 1.1.0), commit, then
+#     git tag v1.1.0 && git push origin main v1.1.0
+# The tests run on a clean Windows machine, and only if they pass does the
+# release appear. Installed copies of CouchCast notice it within six hours
+# and update themselves while nothing is playing.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: The tag must match the VERSION file
+        shell: bash
+        run: |
+          want="v$(tr -d '[:space:]' < VERSION)"
+          if [ "$want" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match VERSION ($want). Update VERSION, commit, and tag that commit."
+            exit 1
+          fi
+
+      - name: Tests
+        run: |
+          python -m pip install -r requirements.txt pytest
+          python -m pytest tests -v -rs
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --title "CouchCast ${GITHUB_REF_NAME#v}" --generate-notes

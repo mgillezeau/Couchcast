@@ -61,6 +61,8 @@ def problems(cc) -> list[dict]:
     state update."""
     out: list[dict] = []
     err = cc.library.error and (cc._engine_error or cc.library.error)
+    if err and not cc._engine_error and time.monotonic() - cc._started_at < 45:
+        err = None   # still starting up: not a problem yet
     if err:
         managed = cc.engine_profile is not None
         out.append({"id": "engine", "level": "error", "title": "Downloads aren't working",

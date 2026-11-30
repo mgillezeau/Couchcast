@@ -1,8 +1,17 @@
 // Shared helpers for the phone and TV pages.
-export function connect(onState) {
+export function connect(onStateRaw) {
   // Live updates over a WebSocket; if that can't connect, check in every
   // second instead so the app still works.
-  let ws, timer, pollTimer, failures = 0, live = false;
+  let ws, timer, pollTimer, failures = 0, live = false, appVersion = null;
+  // After CouchCast updates, its pages change. Load the new ones instead of
+  // carrying on with the old page talking to the new server.
+  const onState = (s, ok) => {
+    if (s && s.app_version) {
+      if (appVersion && appVersion !== s.app_version) return location.reload();
+      appVersion = s.app_version;
+    }
+    onStateRaw(s, ok);
+  };
   const poll = async () => {
     clearTimeout(pollTimer);
     if (live) return;

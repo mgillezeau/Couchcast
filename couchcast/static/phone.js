@@ -25,6 +25,7 @@ const I = {
   next: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM4 5.5v13a1 1 0 0 0 1.5.86l9.5-6.5a1 1 0 0 0 0-1.72L5.5 4.64A1 1 0 0 0 4 5.5z"/></svg>',
   clock: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
   cc: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 10.5a2 2 0 1 0 0 3M17 10.5a2 2 0 1 0 0 3"/>'),
+  gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>', 'stroke-width="1.7"'),
 };
 
 // ---------------------------------------------------------------- state
@@ -104,8 +105,10 @@ window.addEventListener("scroll", () => {
 
 // ---------------------------------------------------------------- chrome
 function renderChrome(r) {
-  const detail = r.name === "show" || r.name === "movie" || r.name === "title" || r.name === "sources";
+  const detail = ["show", "movie", "title", "sources", "settings"].includes(r.name);
   const bar = $("appbar");
+  $("gear").classList.toggle("hidden", detail);
+  $("gear").classList.toggle("has-news", !!S?.update?.available);
   bar.classList.toggle("over", detail);
   $("back").classList.toggle("hidden", !detail);
   let title = "";
@@ -114,6 +117,7 @@ function renderChrome(r) {
   else if (r.name === "downloads") title = "Downloads";
   else if (r.name === "search") title = "Search";
   else if (r.name === "sources") title = "Search sources";
+  else if (r.name === "settings") title = "Settings";
   else if (r.name === "title") title = `<span class="over-title">${esc(titleCache[r.id]?.title || "")}</span>`;
   else if (detail) {
     const it = r.name === "show" ? findShow(r.id) : findMovie(r.id);
@@ -121,7 +125,7 @@ function renderChrome(r) {
   }
   if ($("title").innerHTML !== title) $("title").innerHTML = title;
 
-  const active = r.name === "title" || r.name === "sources" ? "search" : detail ? "library" : r.name;
+  const active = r.name === "title" || r.name === "sources" ? "search" : r.name === "settings" ? "" : detail ? "library" : r.name;
   const dl = (S?.items || []).filter((i) => i.progress < 1 && !i.missing).length;
   $("tabs").querySelectorAll("a").forEach((a) => {
     a.classList.toggle("on", a.dataset.tab === active);
@@ -460,6 +464,39 @@ const searchCache = {};   // query -> response
 const titleCache = {};    // title id -> ranked title
 const showAll = new Set();
 
+// ---------------------------------------------------------------- settings
+const settingRow = (title, sub, extra = "") =>
+  `<div class="row"><div class="meta"><div class="t">${title}</div><div class="s">${sub}</div></div>${extra}</div>`;
+
+function updateSection() {
+  const u = S.update || {};
+  let sub, btn = "";
+  if (u.updating) sub = `Updating to ${esc(u.latest)}… CouchCast will be back in about a minute.`;
+  else if (u.available) {
+    sub = `Version ${esc(u.latest)} is ready. You have ${esc(u.current)}.` +
+      (u.auto && u.can_apply ? " It installs by itself once nothing has played for 20 minutes." : "");
+    if (u.can_apply) btn = `<button class="btn primary small" data-update>Update now</button>`;
+    else sub += " This copy wasn't set up by the installer, so update it the way you installed it.";
+  } else sub = `You have the latest version (${esc(u.current)}).`;
+  if (u.rolled_back && !u.updating) sub += `<br><span style="color:var(--warn)">Version ${esc(u.rolled_back)} didn't start, so CouchCast went back to this one.</span>`;
+  return section("CouchCast", `<div class="list">
+    ${settingRow(u.available ? "Update available" : "Up to date", sub, btn)}
+    ${settingRow("Automatic updates", u.auto ? "On. If a new version doesn't start, the previous one is put back." : "Off (set in config.toml).",
+      u.available || u.updating ? "" : `<button class="btn small" data-update-check>Check now</button>`)}
+  </div>`);
+}
+
+function settingsView() {
+  let html = `<div style="height:70px"></div>`;
+  html += updateSection();
+  html += section("Search", `<div class="list">${settingRow("Search sources",
+    esc((S.search_sources || []).join(", ") || "None yet"), `<a class="btn small" href="#/sources" style="text-decoration:none">Manage</a>`)}</div>`);
+  html += section("This PC", `<div class="list">
+    ${settingRow("Videos are saved to", esc(S.download_dir))}
+    ${settingRow("Phone address", esc(S.lan_url))}</div>`);
+  return html;
+}
+
 // ---------------------------------------------------------------- sources
 let sourcesData = null, sourcesLoading = false, addKind = "web";
 const JACKETT_CMD = "irm https://raw.githubusercontent.com/mgillezeau/couchcast/main/windows/add-jackett.ps1 | iex";
@@ -762,6 +799,17 @@ document.addEventListener("click", async (e) => {
     if (ok) toast("Fixed");
     return renderHealth();
   }
+  const upd = e.target.closest("[data-update],[data-update-check]");
+  if (upd) {
+    upd.disabled = true;
+    if (upd.dataset.updateCheck !== undefined) {
+      const u = await run(() => api("/api/update"));
+      if (u) toast(u.available ? `Version ${u.latest} is available` : "You have the latest version");
+    } else if (confirm("Update CouchCast now? It restarts and is back in about a minute. Downloads carry on.")) {
+      if (await run(() => api("/api/update", {}))) toast("Updating…");
+    }
+    return render(true);
+  }
   const kindBtn = e.target.closest("[data-kind]");
   if (kindBtn) { addKind = kindBtn.dataset.kind; return render(true); }
   const src = e.target.closest("[data-src-remove],[data-jackett],[data-copy]");
@@ -880,6 +928,7 @@ function render(force = false) {
   let html;
   if (r.name === "search") html = searchView(r.id);
   else if (r.name === "sources") html = sourcesView();
+  else if (r.name === "settings") html = settingsView();
   else if (r.name === "title") html = titleView(r.id);
   else if (r.name === "library") html = libraryView();
   else if (r.name === "downloads") html = downloadsView();
@@ -902,6 +951,8 @@ function render(force = false) {
 // static chrome
 $("back").innerHTML = I.back;
 $("add").innerHTML = I.plus;
+$("gear").innerHTML = I.gear;
+$("gear").onclick = () => (location.hash = "#/settings");
 for (const [tab, icon, label] of [["home", I.home, "Home"], ["search", I.search, "Search"], ["library", I.library, "Library"], ["downloads", I.download, "Downloads"]]) {
   document.querySelector(`[data-tab="${tab}"]`).innerHTML = `${icon}<span>${label}</span>`;
 }

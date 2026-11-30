@@ -2,9 +2,11 @@
   Starts the CouchCast server (no console window) and opens the TV screen
   full-screen in Edge. Safe to run again: it won't start a second copy.
   If CouchCast can't start, shows a message with the reason.
-     -NoTv   start only the server
+     -NoTv    start only the server
+     -Quiet   never show a message window; just exit with code 1 on failure
+              (the updater uses this to decide whether to undo an update)
 #>
-param([switch]$NoTv)
+param([switch]$NoTv, [switch]$Quiet)
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
@@ -14,7 +16,9 @@ if (Test-Path config.toml) {
     if ($m) { $port = [int]$m.Matches[0].Groups[1].Value }
 }
 $url = "http://127.0.0.1:$port"
-$logDir = "$env:LOCALAPPDATA\CouchCast"
+# Logs live next to the app folder (...\CouchCast\app -> ...\CouchCast).
+$logDir = Split-Path -Parent $Root
+if ((Split-Path -Leaf $logDir) -ne "CouchCast") { $logDir = "$env:LOCALAPPDATA\CouchCast" }
 $log = "$logDir\couchcast.log"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
@@ -23,6 +27,7 @@ function Test-Up {
 }
 
 function Show-Problem($text) {
+    if ($Quiet) { Write-Host $text; return }
     $tail = if (Test-Path $log) { (Get-Content $log -Tail 12) -join "`n" } else { "(no log yet)" }
     $msg = "$text`n`nLast lines of $log :`n`n$tail"
     (New-Object -ComObject WScript.Shell).Popup($msg, 0, "CouchCast", 16) | Out-Null

@@ -46,6 +46,10 @@ max_resolution = 1080
 # url = "http://127.0.0.1:9696/1/api"
 # apikey = "..."
 
+[updates]
+check = true           # look for new releases of CouchCast
+auto = true            # install them by itself once nothing has played for 20 minutes
+
 [metadata]
 # Posters, descriptions and episode names for shows come from TVmaze (free,
 # no key needed). Turn off to keep CouchCast fully offline.

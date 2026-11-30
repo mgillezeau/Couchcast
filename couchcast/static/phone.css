@@ -143,6 +143,10 @@ body.has-mini main { padding-bottom: calc(var(--tabbar-h) + var(--mini-h) + var(
   padding: 13px 14px; outline: none; font-size: 16px; }
 .field input:focus { border-color: var(--accent); }
 .btn { white-space: nowrap; background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 10px 16px; font-weight: 650; }
+.btn.small { padding: 8px 13px; font-size: 13.5px; border-radius: 10px; flex: none; }
+#gear { position: relative; }
+#gear.has-news::after { content: ""; position: absolute; top: 6px; right: 6px; width: 9px; height: 9px;
+  border-radius: 50%; background: var(--accent); border: 2px solid var(--bg); }
 .btn.primary { background: linear-gradient(135deg, var(--accent), var(--accent-2)); border: 0; color: #1a0d05; }
 .btn:disabled { opacity: .45; }
 .toggle { display: flex; align-items: center; gap: 10px; margin: 12px 16px 0; font-size: 14px; color: var(--muted); }

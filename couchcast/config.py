@@ -55,6 +55,12 @@ class MetadataConfig:
 
 
 @dataclass
+class UpdatesConfig:
+    check: bool = True            # look for new releases of CouchCast
+    auto: bool = True             # install them by itself while nothing is playing
+
+
+@dataclass
 class Config:
     port: int = 8765
     download_dir: Path = Path("~/Videos/CouchCast")
@@ -64,6 +70,7 @@ class Config:
     player: PlayerConfig = field(default_factory=PlayerConfig)
     search: SearchConfig = field(default_factory=SearchConfig)
     metadata: MetadataConfig = field(default_factory=MetadataConfig)
+    updates: UpdatesConfig = field(default_factory=UpdatesConfig)
 
 
 def _find_exe(configured: str, names: list[str], windows_dirs: list[str]) -> str | None:
@@ -120,6 +127,7 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         player=PlayerConfig(**raw.get("player", {})),
         search=SearchConfig(**raw.get("search", {})),
         metadata=MetadataConfig(**raw.get("metadata", {})),
+        updates=UpdatesConfig(**raw.get("updates", {})),
     )
     cfg.download_dir = cfg.download_dir.expanduser().resolve()
     cfg.data_dir = cfg.data_dir.expanduser().resolve()

@@ -94,7 +94,11 @@ def test_live_updates_arrive_over_a_websocket(server):
 
 
 def test_a_dead_qbittorrent_is_reported_in_plain_words(server):
-    problems = httpx.get(server + "/api/health").json()["problems"]
+    for _ in range(40):   # the first connection attempt happens just after start-up
+        problems = httpx.get(server + "/api/health").json()["problems"]
+        if any(p["id"] == "engine" for p in problems):
+            break
+        time.sleep(0.25)
     engine_problem = next(p for p in problems if p["id"] == "engine")
     assert engine_problem["level"] == "error" and engine_problem["title"] == "Downloads aren't working"
     assert engine_problem["fix"] is None        # not CouchCast's own qBittorrent: can't restart it

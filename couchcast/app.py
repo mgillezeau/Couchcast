@@ -4,6 +4,7 @@ feeds mpv while a torrent is still downloading."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import logging
@@ -30,6 +31,7 @@ from .qbit import Qbit, QbitError
 from .ranking import rank
 from .search import Search
 from .sources import SourceError, SourceManager
+from .updates import Updates
 
 log = logging.getLogger("couchcast")
 STATIC = Path(__file__).parent / "static"
@@ -74,6 +76,12 @@ class CouchCast:
             self.qbit = Qbit(q.url, q.username, q.password,
                              diagnose=lambda: engine.why_webui_is_down(engine.default_log()))
         self._qbit_failures = 0
+        self._started_at = time.monotonic()
+        self._last_playing = time.monotonic()
+        self.updates = Updates(self.db, cfg.updates.check, cfg.updates.auto)
+        # Changes whenever the pages' files change; open pages reload when it does.
+        self.static_version = hashlib.sha1(
+            b"".join(p.read_bytes() for p in sorted(STATIC.iterdir()) if p.is_file())).hexdigest()[:10]
         self._engine_error: str | None = None
         self._storage_health: tuple[float, dict | None] = (0.0, None)
         self.library = Library(self.qbit, self.db, cfg.download_dir, cfg.ready_bytes,
@@ -98,7 +106,10 @@ class CouchCast:
 
     # lifecycle -------------------------------------------------------------
     async def start(self) -> None:
-        await self._connect_qbit()
+        # Don't wait for qBittorrent before answering: the phone and TV get a
+        # page straight away, and the loop connects (and reconnects) by itself.
+        self.library.error = "Starting the download engine…"
+        self._started_at = time.monotonic()
         self.library.restore_direct()
         asyncio.create_task(self._watch_jackett())
         self._task = asyncio.create_task(self._loop())
@@ -199,10 +210,15 @@ class CouchCast:
     async def _loop(self) -> None:
         while True:
             try:
-                await self.library.refresh()
-                if self.library.error and time.monotonic() - self._last_qbit_try > self._qbit_retry_delay():
-                    await self._connect_qbit()  # qBittorrent quit or crashed: bring it back
+                if self._last_qbit_try:
+                    await self.library.refresh()
+                if self.library.error and (not self._last_qbit_try or
+                                           time.monotonic() - self._last_qbit_try > self._qbit_retry_delay()):
+                    await self._connect_qbit()  # first start, or qBittorrent quit or crashed: bring it back
+                    if not self.library.error:
+                        await self.library.refresh()
                 await self._autoplay()
+                self._check_updates()
                 self._track_speed()
                 self._fetch_metadata()
                 if time.monotonic() - self._last_save > 5:
@@ -392,12 +408,33 @@ class CouchCast:
 
     def extra_problems(self) -> list[dict]:
         """Problems that aren't about the engine, player or disk (see health.py)."""
-        return []
+        p = self.updates.problem()
+        return [p] if p else []
+
+    def _check_updates(self) -> None:
+        """Look for a new release now and then; install it by itself once
+        nothing has been playing for a while (see updates.py)."""
+        now = time.monotonic()
+        if self.player.state()["playing"]:
+            self._last_playing = now
+        if not self.updates.enabled:
+            return
+        asyncio.create_task(self.updates.check())
+        if self.updates.should_auto_apply(now - self._last_playing):
+            try:
+                self.save_progress()
+                self.updates.apply()
+                self.toast(f"Updating CouchCast to {self.updates.latest()}…")
+            except (RuntimeError, OSError) as e:
+                log.warning("couldn't start the update: %s", e)
+                self.updates.auto = False   # don't retry every second
 
     # state -------------------------------------------------------------------
     def state(self) -> dict:
         snap = self.library.snapshot()
         snap["health"] = health.problems(self)
+        snap["update"] = self.updates.state()
+        snap["app_version"] = self.static_version
         snap["catalog"] = self.catalog.build()
         snap["metadata_enabled"] = self.metadata.enabled
         snap["player"] = self.player.state()
@@ -448,8 +485,7 @@ def create_app(cfg: Config, headless_player: bool = False) -> FastAPI:
     # Pages link to /v/<version>/..., with the version taken from the files'
     # contents, so a phone can never keep running an old cached copy of the
     # app after an update.
-    import hashlib
-    version = hashlib.sha1(b"".join(p.read_bytes() for p in sorted(STATIC.iterdir()) if p.is_file())).hexdigest()[:10]
+    version = cc.static_version
 
     def page(name: str) -> Response:
         html = (STATIC / name).read_text(encoding="utf-8").replace("/static/", f"/v/{version}/")
@@ -521,6 +557,24 @@ def create_app(cfg: Config, headless_player: bool = False) -> FastAPI:
             raise HTTPException(409, f"Couldn't fix it: {e}")
         cc.kick()
         return {"ok": True, "problems": health.problems(cc)}
+
+    @app.get("/api/update")
+    async def update_check():
+        await cc.updates.check(force=True)
+        return cc.updates.state()
+
+    @app.post("/api/update")
+    async def update_apply(req: Request):
+        b = await body(req)
+        if cc.player.state()["playing"] and not b.get("force"):
+            raise HTTPException(409, "Something is playing. Stop it first, or CouchCast will update later by itself.")
+        try:
+            cc.save_progress()
+            cc.updates.apply()
+        except (RuntimeError, OSError) as e:
+            raise HTTPException(409, str(e))
+        cc.kick()
+        return {"ok": True}
 
     @app.post("/api/add")
     async def add(req: Request):
