@@ -46,6 +46,7 @@ for _mime, _ext in (("text/javascript", ".js"), ("text/css", ".css"), ("image/sv
                     ("application/manifest+json", ".webmanifest"), ("text/html", ".html")):
     mimetypes.add_type(_mime, _ext)
 CHUNK = 1 << 20
+ADOPT_KEEP_OLD = 7 * 86400   # how long carried-over downloads stay (paused) in the old qBittorrent
 
 MIME = {".mkv": "video/x-matroska", ".mp4": "video/mp4", ".m4v": "video/mp4",
         ".webm": "video/webm", ".avi": "video/x-msvideo", ".mov": "video/quicktime",
@@ -79,6 +80,7 @@ class CouchCast:
             self.qbit = Qbit(q.url, q.username, q.password,
                              diagnose=lambda: engine.why_webui_is_down(engine.default_log()))
         self._qbit_failures = 0
+        self._last_adopt_check = time.monotonic()
         self._started_at = time.monotonic()
         self._last_playing = time.monotonic()
         self.updates = Updates(self.db, cfg.updates.check, cfg.updates.auto)
@@ -173,19 +175,36 @@ class CouchCast:
         except QbitError as e:
             log.warning("re-verifying carried-over downloads: %s", e)
             return
+        # Two programs mustn't manage the same download. Straight away, pause
+        # them in the qBittorrent they came from; only a week later take them
+        # off it (files kept). In between, going back to the previous
+        # CouchCast (windows\rollback.ps1) still finds its library there.
         q = self.cfg.qbittorrent
+        age = time.time() - job.get("at", 0)
+        final = age > ADOPT_KEEP_OLD
+        if job.get("paused") and not final:
+            return
         old = Qbit(q.url, q.username, q.password)
         try:
             theirs = {t["hash"] for t in await old.torrents()}
-            for h in job["hashes"]:
-                if h in theirs and h in ours:  # only once our copy really has it
+            mine = [h for h in job["hashes"] if h in theirs and h in ours]  # only once our copy really has it
+            for h in mine:
+                if final:
                     await old.delete(h, delete_files=False)
-            log.info("Took CouchCast's downloads off the qBittorrent at %s (files kept)", q.url)
-            self.db.delete_setting("engine_adopted")
+                else:
+                    await old.pause(h)
+            if final:
+                log.info("Took CouchCast's downloads off the qBittorrent at %s (files kept)", q.url)
+                self.db.delete_setting("engine_adopted")
+            else:
+                log.info("Paused CouchCast's %d download(s) in the qBittorrent at %s; CouchCast's own has them now",
+                         len(mine), q.url)
+                job["paused"] = True
+                self.db.set_setting("engine_adopted", job)
         except QbitError:
-            # That qBittorrent isn't running. Try again next time we connect,
-            # for a week; after that leave it be.
-            if time.time() - job.get("at", 0) > 7 * 86400:
+            # That qBittorrent isn't running, so it isn't touching them
+            # either. Try again later; after two weeks leave it be.
+            if age > 2 * ADOPT_KEEP_OLD:
                 self.db.delete_setting("engine_adopted")
         finally:
             await old.close()
@@ -224,6 +243,9 @@ class CouchCast:
                         await self.library.refresh()
                 await self._autoplay()
                 self._check_updates()
+                if not self.library.error and time.monotonic() - self._last_adopt_check > 3600:
+                    self._last_adopt_check = time.monotonic()
+                    await self._finish_adopting()
                 if not self.library.error:
                     asyncio.create_task(self.follows.tick())   # new episodes of followed shows
                 self._track_speed()

@@ -57,7 +57,9 @@ CouchCast runs qBittorrent with a profile of its own, so a qBittorrent you
 already use is never closed or changed, and both can run at once. Its control
 panel is only reachable from the Ally itself. (If you're updating from an
 older CouchCast that shared your qBittorrent: your downloads are carried over
-the first time it starts, without downloading anything again.)
+the first time it starts, without downloading anything again. They're paused
+in your qBittorrent straight away and removed from it, files kept, a week
+later, so going back to the older CouchCast in that week still works.)
 
 `windows\stop.ps1` stops CouchCast and `windows\start.ps1` starts it again
 (in `%LOCALAPPDATA%\CouchCast\app`). Logs are in
