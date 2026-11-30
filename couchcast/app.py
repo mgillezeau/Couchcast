@@ -20,8 +20,10 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import engine, health
-from .config import Config, find_mpv, find_qbittorrent
+from . import engine, health, updates
+from .config import IS_WINDOWS, Config, find_mpv, find_qbittorrent
+from .jackett import Jackett, JackettError
+from .jackett import server_config as jackett_config
 from .db import DB
 from .catalog import Catalog
 from .follows import Follows
@@ -81,6 +83,7 @@ class CouchCast:
         self._last_playing = time.monotonic()
         self.updates = Updates(self.db, cfg.updates.check, cfg.updates.auto)
         self.follows = Follows(self)
+        self.jackett = Jackett()
         # Changes whenever the pages' files change; open pages reload when it does.
         self.static_version = hashlib.sha1(
             b"".join(p.read_bytes() for p in sorted(STATIC.iterdir()) if p.is_file())).hexdigest()[:10]
@@ -96,7 +99,7 @@ class CouchCast:
         self.sources = SourceManager(self.db, cfg.search.all_sources())
         self.search = Search(self.sources.as_sources())
         self.player = Player(find_mpv(cfg), cfg.player.fullscreen, cfg.player.extra_args,
-                             headless=headless_player)
+                             headless=headless_player, prefs=self.db.get_setting("playback"))
         self.player.on_event(self._on_player_event)
         self.sockets: set[WebSocket] = set()
         self.toasts: list[dict] = []
@@ -368,6 +371,7 @@ class CouchCast:
                 self.toast("mpv couldn't play that file")
         elif event == "file-loaded":
             await self._load_external_subs()
+            await self.player.apply_subtitle_choice()
         elif event == "player-died":
             self.toast("Player closed")
         self.kick()
@@ -409,6 +413,27 @@ class CouchCast:
                 "path": str(self.cfg.download_dir)}
         self._storage = (time.monotonic(), info)
         return info
+
+    def _run_script(self, name: str, *args: str) -> None:
+        """Start one of the windows\\*.ps1 scripts on its own, hidden, so it
+        carries on even if it stops this process."""
+        script = updates.ROOT / "windows" / name
+        if not IS_WINDOWS or not script.is_file():
+            raise RuntimeError("That only works on the Windows install of CouchCast.")
+        updates.run_detached(script, *args, cwd=updates.ROOT)
+
+    def restart(self) -> None:
+        """Restart CouchCast (not the PC). Downloads carry on; the TV screen stays up."""
+        if not self.updates.can_apply():
+            raise RuntimeError("This copy of CouchCast wasn't set up by the installer, so it can't restart itself.")
+        log.info("Restart requested from the phone")
+        self._run_script("restart.ps1")
+
+    def install_jackett(self) -> None:
+        if jackett_config():
+            raise RuntimeError("Jackett is already installed.")
+        log.info("Jackett install requested from the phone")
+        self._run_script("add-jackett.ps1", "-NoBrowser")
 
     def extra_problems(self) -> list[dict]:
         """Problems that aren't about the engine, player or disk (see health.py)."""
@@ -477,7 +502,7 @@ class CouchCast:
             self.sockets.discard(ws)
 
 
-def create_app(cfg: Config, headless_player: bool = False) -> FastAPI:
+def create_app(cfg: Config, headless_player: bool = False, log_file: str | None = None) -> FastAPI:
     cc = CouchCast(cfg, headless_player)
 
     @asynccontextmanager
@@ -565,6 +590,73 @@ def create_app(cfg: Config, headless_player: bool = False) -> FastAPI:
             raise HTTPException(409, f"Couldn't fix it: {e}")
         cc.kick()
         return {"ok": True, "problems": health.problems(cc)}
+
+    # ---- things that used to need a trip to the PC
+    @app.get("/api/prefs")
+    async def get_prefs():
+        from .player import LANGUAGES, SUB_MODES, SUB_SIZES
+        return {"prefs": cc.player.prefs, "languages": {k: v[0] for k, v in LANGUAGES.items()},
+                "sub_modes": SUB_MODES, "sub_sizes": list(SUB_SIZES)}
+
+    @app.post("/api/prefs")
+    async def set_prefs(req: Request):
+        prefs = await cc.player.set_prefs(await body(req))
+        cc.db.set_setting("playback", prefs)
+        return {"prefs": prefs}
+
+    @app.get("/api/jackett")
+    async def jackett_sites():
+        try:
+            return {"ok": True, "sites": await cc.jackett.sites()}
+        except JackettError as e:
+            return {"ok": False, "reason": str(e), "sites": []}
+
+    @app.get("/api/jackett/catalog")
+    async def jackett_catalog(q: str = ""):
+        try:
+            return {"sites": await cc.jackett.catalog(q)}
+        except JackettError as e:
+            raise HTTPException(409, str(e))
+
+    @app.post("/api/jackett/{action}")
+    async def jackett_change(action: str, req: Request):
+        b = await body(req)
+        try:
+            if action == "add":
+                await cc.jackett.add(str(b.get("id") or ""))
+            elif action == "remove":
+                await cc.jackett.remove(str(b.get("id") or ""))
+            elif action == "install":
+                cc.install_jackett()
+                return {"ok": True}
+            else:
+                raise HTTPException(404, "unknown action")
+        except (JackettError, RuntimeError) as e:
+            raise HTTPException(409, str(e))
+        await cc.sources.connect_jackett()
+        cc.reload_sources()
+        cc.kick()
+        return {"ok": True, "sites": await cc.jackett.sites()}
+
+    @app.get("/api/log")
+    async def tail_log(lines: int = 80):
+        """The end of CouchCast's log, for reading on the phone."""
+        if not log_file or not Path(log_file).is_file():
+            return {"lines": [], "path": log_file}
+        with open(log_file, "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 40_000))
+            text = fh.read().decode("utf-8", errors="replace")
+        return {"lines": text.splitlines()[-max(1, min(lines, 400)):], "path": str(log_file)}
+
+    @app.post("/api/restart")
+    async def restart():
+        try:
+            cc.save_progress()
+            cc.restart()
+        except RuntimeError as e:
+            raise HTTPException(409, str(e))
+        return {"ok": True}
 
     @app.post("/api/follow")
     async def follow(req: Request):

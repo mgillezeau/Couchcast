@@ -150,6 +150,10 @@ body.has-mini main { padding-bottom: calc(var(--tabbar-h) + var(--mini-h) + var(
 .follow b { display: block; font-size: 14.5px; }
 .follow.on b { color: var(--good); }
 .follow span { display: block; font-size: 13px; opacity: .7; margin-top: 2px; line-height: 1.4; }
+select.pref { flex: none; max-width: 52%; background: var(--panel-2); color: inherit; border: 1px solid var(--line);
+  border-radius: 10px; padding: 9px 10px; font: inherit; font-size: 14px; }
+pre.log { margin: 0 16px; padding: 12px; max-height: 55vh; overflow: auto; background: #0008; border: 1px solid var(--line);
+  border-radius: 12px; font: 11.5px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .btn.small { padding: 8px 13px; font-size: 13.5px; border-radius: 10px; flex: none; }
 #gear { position: relative; }
 #gear.has-news::after { content: ""; position: absolute; top: 6px; right: 6px; width: 9px; height: 9px;

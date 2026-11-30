@@ -7,6 +7,7 @@
   CouchCast connects to Jackett by itself within a minute. Then open Jackett
   (it opens in your browser at the end) and add the sites you want.
 #>
+param([switch]$NoBrowser)   # set when the phone app starts the install: sites are then added from the phone
 $ErrorActionPreference = "Stop"
 
 function Find-ServerConfig {
@@ -50,6 +51,7 @@ for ($i = 0; $i -lt 60; $i++) {
 
 Write-Host ""
 Write-Host "  Jackett is installed. CouchCast will connect to it within a minute." -ForegroundColor Green
-Write-Host "  Now add the sites you want: click 'Add indexer' on the Jackett page that's opening."
+Write-Host "  Now add the sites you want: in the phone app under Search > Manage sources,"
+Write-Host "  or with 'Add indexer' on Jackett's own page."
 Write-Host ""
-Start-Process "http://127.0.0.1:9117"
+if (-not $NoBrowser) { Start-Process "http://127.0.0.1:9117" }

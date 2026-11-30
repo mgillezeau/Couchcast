@@ -52,6 +52,30 @@ def install_home(root: Path = ROOT) -> Path | None:
     return None
 
 
+def run_detached(script: Path, *args: str, cwd: Path | None = None) -> None:
+    """Start a PowerShell script, hidden, that outlives this process (it's
+    usually about to stop or replace us).
+
+    Two things matter here, both learned the hard way:
+      * DETACHED_PROCESS gives PowerShell no console at all and it then does
+        nothing, silently. CREATE_NO_WINDOW gives it a hidden one.
+      * Python's venv launcher runs the real interpreter inside a job that
+        is killed when the launcher is, so the script must break away from
+        that job or it dies halfway through stopping us.
+    """
+    cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+           "-File", str(script), *args]
+    base = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    for flags in (base | subprocess.CREATE_BREAKAWAY_FROM_JOB, base):
+        try:
+            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=flags, close_fds=True, cwd=str(cwd or script.parent))
+            return
+        except OSError as e:   # a job that doesn't allow breaking away: try without
+            last = e
+    raise RuntimeError(f"Couldn't start {script.name}: {last}")
+
+
 class Updates:
     def __init__(self, db: DB, enabled: bool = True, auto: bool = True, root: Path = ROOT):
         self.db = db
@@ -147,9 +171,5 @@ class Updates:
             raise RuntimeError("CouchCast is already up to date.")
         script = self.root / "windows" / "update.ps1"
         log.info("Updating CouchCast %s -> %s", self.current, self.latest())
-        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-        subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
-                          "-File", str(script), "-Tag", f"v{self.latest()}", "-Dest", str(self.root)],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         creationflags=flags, close_fds=True, cwd=str(self.home))
+        run_detached(script, "-Tag", f"v{self.latest()}", "-Dest", str(self.root), cwd=self.home)
         self.started = True

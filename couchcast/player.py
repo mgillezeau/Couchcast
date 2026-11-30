@@ -55,9 +55,62 @@ class _Proto(asyncio.Protocol):
 EventHandler = Callable[[str, dict], Awaitable[None]]
 
 
+# Languages offered on the phone: name, and the codes video files use for it
+# (two-letter, and the three-letter ones in both common spellings).
+LANGUAGES = {
+    "en": ("English", ["en", "eng"]), "es": ("Spanish", ["es", "spa"]), "fr": ("French", ["fr", "fre", "fra"]),
+    "de": ("German", ["de", "ger", "deu"]), "it": ("Italian", ["it", "ita"]), "pt": ("Portuguese", ["pt", "por"]),
+    "nl": ("Dutch", ["nl", "dut", "nld"]), "sv": ("Swedish", ["sv", "swe"]), "no": ("Norwegian", ["no", "nor", "nob"]),
+    "da": ("Danish", ["da", "dan"]), "fi": ("Finnish", ["fi", "fin"]), "pl": ("Polish", ["pl", "pol"]),
+    "ru": ("Russian", ["ru", "rus"]), "tr": ("Turkish", ["tr", "tur"]), "ar": ("Arabic", ["ar", "ara"]),
+    "hi": ("Hindi", ["hi", "hin"]), "ja": ("Japanese", ["ja", "jpn"]), "ko": ("Korean", ["ko", "kor"]),
+    "zh": ("Chinese", ["zh", "chi", "zho"]),
+}
+SUB_MODES = {
+    "on": "Whenever a video has them in my language",
+    "foreign": "Only when the audio isn't in my language",
+    "off": "Off unless I turn them on",
+}
+SUB_SIZES = {"small": 0.8, "normal": 1.0, "large": 1.3, "huge": 1.7}
+DEFAULT_PREFS = {"audio": "en", "subs": "en", "sub_mode": "on", "sub_size": "normal"}
+
+
+def clean_prefs(prefs: dict | None) -> dict:
+    """Playback preferences with anything unknown replaced by the default."""
+    p = {**DEFAULT_PREFS, **(prefs or {})}
+    for key, allowed in (("audio", LANGUAGES), ("subs", LANGUAGES), ("sub_mode", SUB_MODES), ("sub_size", SUB_SIZES)):
+        if p.get(key) not in allowed:
+            p[key] = DEFAULT_PREFS[key]
+    return {k: p[k] for k in DEFAULT_PREFS}
+
+
+def lang_codes(lang: str) -> list[str]:
+    return LANGUAGES.get(lang, LANGUAGES["en"])[1]
+
+
+def wanted_subtitle(tracks: list[dict], prefs: dict) -> int | None | bool:
+    """Which subtitle track a video should start with: a track id, None for
+    "off", or True for "leave it to mpv" (which picks by language)."""
+    mode = prefs["sub_mode"]
+    if mode == "off":
+        return None
+    if mode == "foreign":
+        audio = next((t for t in tracks if t.get("type") == "audio" and t.get("selected")), None)
+        lang = (audio or {}).get("lang")
+        # No language label on the audio: assume it's yours rather than
+        # putting subtitles over everything.
+        if not lang or lang.lower() in lang_codes(prefs["audio"]):
+            return None
+        subs = [t for t in tracks if t.get("type") == "sub"]
+        mine = next((t for t in subs if (t.get("lang") or "").lower() in lang_codes(prefs["subs"])), None)
+        return mine["id"] if mine else None
+    return True
+
+
 class Player:
     def __init__(self, mpv_path: str | None, fullscreen: bool = True,
-                 extra_args: list[str] | None = None, headless: bool = False):
+                 extra_args: list[str] | None = None, headless: bool = False, prefs: dict | None = None):
+        self.prefs = clean_prefs(prefs)
         self.mpv_path = mpv_path
         self.fullscreen = fullscreen
         self.extra_args = extra_args or []
@@ -103,8 +156,9 @@ class Player:
             "--cache-pause-wait=3",
             "--hwdec=auto-safe",
             "--sub-auto=fuzzy",
-            "--slang=en,eng",
-            "--alang=en,eng",
+            f"--slang={','.join(lang_codes(self.prefs['subs']))}",
+            f"--alang={','.join(lang_codes(self.prefs['audio']))}",
+            f"--sub-scale={SUB_SIZES[self.prefs['sub_size']]}",
             "--no-terminal",
             "--input-default-bindings=yes",
         ]
@@ -282,9 +336,32 @@ class Player:
         if not subs:
             await self._safe("show-text", "No subtitles for this video", 1500)
             return
-        pick = next((t for t in subs if (t.get("lang") or "").lower() in ("en", "eng")), subs[0])
+        mine = lang_codes(self.prefs["subs"])
+        pick = next((t for t in subs if (t.get("lang") or "").lower() in mine), subs[0])
         await self._safe("set_property", "sid", pick["id"])
         await self._safe("show-text", "Subtitles: ${sub}", 1500)
+
+    async def set_prefs(self, prefs: dict) -> dict:
+        """Change playback preferences. Takes effect straight away, including
+        on whatever is playing."""
+        self.prefs = clean_prefs({**self.prefs, **prefs})
+        if self.proc and self.proc.poll() is None and self.proto:
+            await self._safe("set_property", "slang", lang_codes(self.prefs["subs"]))
+            await self._safe("set_property", "alang", lang_codes(self.prefs["audio"]))
+            await self._safe("set_property", "sub-scale", SUB_SIZES[self.prefs["sub_size"]])
+            if self.current:
+                await self.apply_subtitle_choice(announce=True)
+        return self.prefs
+
+    async def apply_subtitle_choice(self, announce: bool = False) -> None:
+        """Start a video with subtitles on or off as the preferences say."""
+        tracks = await self._safe("get_property", "track-list") or self.props.get("track-list") or []
+        want = wanted_subtitle(tracks, self.prefs)
+        if want is True:
+            if announce:   # preference just changed mid-video: let mpv choose again by language
+                await self._safe("set_property", "sid", "auto")
+            return
+        await self._safe("set_property", "sid", want if want is not None else "no")
 
     async def add_subtitle(self, path: str) -> None:
         await self._safe("sub-add", path, "auto")

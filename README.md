@@ -76,6 +76,18 @@ Releasing (for developers): change `VERSION`, commit, then
 `git tag v1.2.3 && git push origin main v1.2.3`. The release appears only if
 the tests pass on a clean Windows machine.
 
+### Everything from the phone
+After the install you shouldn't need to go back to the PC. In the phone app's
+**Settings** (the gear):
+
+- **Audio and subtitles:** your spoken and subtitle languages, when subtitles
+  show (whenever available, only for foreign-language audio, or off), and
+  their size. Changes apply straight away, even to what's playing.
+- **Search sources:** add websites and feeds, install Jackett (Windows asks
+  for permission once, on the TV), then add and remove Jackett's sites from
+  the phone. Sites that need an account are still added in Jackett itself.
+- **Restart CouchCast** and **its log**, for when something seems stuck.
+
 ### When something's wrong
 CouchCast checks itself and says what's wrong in plain words at the top of the
 phone app and on the TV: downloads not working, the video player missing, the
@@ -111,8 +123,9 @@ See `config.example.toml`. The ones you're most likely to change:
     ```powershell
     irm https://raw.githubusercontent.com/mgillezeau/couchcast/main/windows/add-jackett.ps1 | iex
     ```
-    CouchCast finds and connects it by itself (no API key to copy). Then add
-    your sites in Jackett at `http://127.0.0.1:9117` on the PC.
+    (or tap **Install Jackett** on that screen). CouchCast finds and connects
+    it by itself (no API key to copy). Then add your sites on the same
+    screen, or in Jackett at `http://127.0.0.1:9117` on the PC.
   - **A website:** under *Add a source → A website*. Search for anything on
     the site, copy the address of the results page, and put `{query}` where
     your search words were (e.g. `https://example.com/search?q={query}`).

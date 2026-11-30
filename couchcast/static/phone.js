@@ -514,19 +514,83 @@ function updateSection() {
   </div>`);
 }
 
+// Audio and subtitle preferences: saved on the PC, used by every phone.
+let prefsData = null, prefsLoading = false;
+function loadPrefs() {
+  if (prefsLoading) return;
+  prefsLoading = true;
+  api("/api/prefs").then((r) => (prefsData = r)).catch((e) => (prefsData = { error: e.message }))
+    .finally(() => { prefsLoading = false; render(true); });
+}
+function playbackSection() {
+  const d = prefsData;
+  if (!d) { loadPrefs(); return section("Audio and subtitles", `<div class="pad muted">Loading…</div>`); }
+  if (d.error) return section("Audio and subtitles", `<div class="pad muted">${esc(d.error)}</div>`);
+  const select = (key, options) => `<select class="pref" data-pref="${key}">${Object.entries(options).map(([v, label]) =>
+    `<option value="${esc(v)}" ${d.prefs[key] === v ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>`;
+  const sizes = Object.fromEntries(d.sub_sizes.map((s) => [s, s[0].toUpperCase() + s.slice(1)]));
+  return section("Audio and subtitles", `<div class="list">
+    ${settingRow("Spoken language", "Picked when a video has more than one", select("audio", d.languages))}
+    ${settingRow("Subtitle language", "", select("subs", d.languages))}
+    ${settingRow("Show subtitles", "", select("sub_mode", d.sub_modes))}
+    ${settingRow("Subtitle size", "", select("sub_size", sizes))}
+  </div>`);
+}
+
 function settingsView() {
   let html = `<div style="height:70px"></div>`;
   html += updateSection();
+  html += playbackSection();
   html += section("Search", `<div class="list">${settingRow("Search sources",
     esc((S.search_sources || []).join(", ") || "None yet"), `<a class="btn small" href="#/sources" style="text-decoration:none">Manage</a>`)}</div>`);
   html += section("This PC", `<div class="list">
     ${settingRow("Videos are saved to", esc(S.download_dir))}
-    ${settingRow("Phone address", esc(S.lan_url))}</div>`);
+    ${settingRow("Phone address", esc(S.lan_url))}
+    ${settingRow("Restart CouchCast", "If something seems stuck. Downloads carry on.", `<button class="btn small" data-restart>Restart</button>`)}
+    ${settingRow("What CouchCast has been doing", "Its log, for when something needs explaining.", `<button class="btn small" data-show-log>Show</button>`)}</div>`);
+  return html;
+}
+
+async function logSheet() {
+  const r = await run(() => api("/api/log?lines=120"));
+  if (!r) return;
+  openSheet(`<h3>CouchCast's log</h3>
+    <pre class="log">${r.lines.length ? esc(r.lines.join("\n")) : "Nothing logged yet."}</pre>
+    <div class="pad muted" style="font-size:12px;margin-top:8px">${esc(r.path || "")}</div>`, "log");
+  const pre = $("sheet").querySelector(".log");
+  pre.scrollTop = pre.scrollHeight;
+}
+
+// Jackett's sites, managed from the phone.
+let jackettData = null, jackettLoading = false, jackettFound = null, jackettQuery = "";
+function loadJackett() {
+  if (jackettLoading) return;
+  jackettLoading = true;
+  api("/api/jackett").then((r) => (jackettData = r)).catch((e) => (jackettData = { ok: false, reason: e.message, sites: [] }))
+    .finally(() => { jackettLoading = false; render(true); });
+}
+function jackettSites() {
+  const d = jackettData;
+  if (!d) { loadJackett(); return `<div class="muted">Checking Jackett…</div>`; }
+  if (!d.ok) return `<div>${esc(d.reason)}</div>`;
+  const row = (s, btn) => `<div class="row"><div class="meta"><div class="t">${esc(s.name)}${s.type !== "public" ? ` <span class="badge">NEEDS ACCOUNT</span>` : ""}</div>
+      <div class="s">${esc([s.language, s.description].filter(Boolean).join(" · "))}</div></div>${btn}</div>`;
+  let html = `<div class="list" style="margin:0 -16px">${d.sites.map((s) => row(s, `<button class="btn small" data-jk-remove="${esc(s.id)}">Remove</button>`)).join("")
+    || `<div class="row"><div class="meta"><div class="s">No sites yet. Search below and add the ones you want.</div></div></div>`}</div>
+    <form class="field" id="jk-form" autocomplete="off" style="padding:12px 0 0">
+      <input id="jk-input" type="search" placeholder="Find a site to add…" value="${esc(jackettQuery)}" enterkeyhint="search">
+    </form>`;
+  if (jackettFound) {
+    html += `<div class="list" style="margin:8px -16px 0">${jackettFound.map((s) => row(s, s.type === "public"
+      ? `<button class="btn small primary" data-jk-add="${esc(s.id)}">Add</button>` : "")).join("")
+      || `<div class="row"><div class="meta"><div class="s">No site by that name.</div></div></div>`}</div>
+      <div class="muted" style="font-size:12px;margin-top:8px">Sites that need an account are added in Jackett on the PC.</div>`;
+  }
   return html;
 }
 
 // ---------------------------------------------------------------- sources
-let sourcesData = null, sourcesLoading = false, addKind = "web";
+let sourcesData = null, sourcesLoading = false, addKind = "web", jackettInstalling = false;
 const JACKETT_CMD = "irm https://raw.githubusercontent.com/mgillezeau/couchcast/main/windows/add-jackett.ps1 | iex";
 
 function loadSources() {
@@ -552,17 +616,18 @@ function sourcesView() {
   </div>`);
   const j = d.jackett, js = d.sources.find((s) => s.jackett);
   let jackett;
-  if (js && js.sites === 0) {
-    jackett = `Jackett is connected. Add the sites you want in Jackett on the PC: open <b>http://127.0.0.1:9117</b> in a browser there and click <b>Add indexer</b>. They'll show up in Search straight away.`;
-  } else if (js) {
-    jackett = `Jackett is connected. To add or remove sites, open <b>http://127.0.0.1:9117</b> in a browser on the PC.`;
+  if (js) {
+    jackett = `<div style="margin-bottom:10px">Jackett is connected. Its sites are searched all at once:</div>${jackettSites()}`;
   } else if (j.installed) {
     jackett = `Jackett is installed but not connected. ${j.dismissed ? "You removed it earlier." : "Is it running?"}
       <div style="margin-top:10px"><button class="btn small" data-jackett>Connect Jackett</button></div>`;
   } else {
-    jackett = `Jackett searches the sites you choose, all at once. To install it, paste this into PowerShell on the PC:
-      <div class="cmd" data-copy="${esc(JACKETT_CMD)}">${esc(JACKETT_CMD)}<span>Tap to copy</span></div>
-      CouchCast connects to it by itself, then you add your sites in Jackett.`;
+    jackett = `Jackett searches the sites you choose, all at once.
+      <div style="margin:10px 0"><button class="btn primary small" data-jk-install ${jackettInstalling ? "disabled" : ""}>${jackettInstalling ? "Installing…" : "Install Jackett"}</button></div>
+      ${jackettInstalling ? `Windows is asking for permission <b>on the TV</b>: choose <b>Yes</b> there once. This page updates by itself when Jackett is ready (a minute or two).`
+        : `Windows will ask for permission once, on the TV. After that you add and remove sites right here.`}
+      <div style="margin-top:12px;font-size:12px" class="muted">Or paste this into PowerShell on the PC:</div>
+      <div class="cmd" data-copy="${esc(JACKETT_CMD)}">${esc(JACKETT_CMD)}<span>Tap to copy</span></div>`;
   }
   const web = addKind === "web";
   html += section("Add a source", `<div class="seg"><button class="${web ? "on" : ""}" data-kind="web">A website</button>
@@ -827,6 +892,42 @@ document.addEventListener("click", async (e) => {
     if (ok) toast("Fixed");
     return renderHealth();
   }
+  if (e.target.closest("[data-show-log]")) return logSheet();
+  if (e.target.closest("[data-restart]")) {
+    if (!confirm("Restart CouchCast? It's back in a few seconds. Downloads carry on; anything playing stops.")) return;
+    if (await run(() => api("/api/restart", {}))) toast("Restarting…");
+    return;
+  }
+  const jk = e.target.closest("[data-jk-add],[data-jk-remove],[data-jk-install]");
+  if (jk) {
+    if (jk.dataset.jkInstall !== undefined) {
+      if (await run(() => api("/api/jackett/install", {}))) {
+        jackettInstalling = true;
+        // Jackett appears in the sources list once it's installed and running.
+        const watch = setInterval(() => {
+          if (route().name !== "sources") return;
+          api("/api/sources").then((r) => {
+            if (r.jackett.installed) { clearInterval(watch); jackettInstalling = false; jackettData = null; }
+            sourcesData = r; render(true);
+          }).catch(() => {});
+        }, 5000);
+        setTimeout(() => { clearInterval(watch); jackettInstalling = false; }, 300000);
+      }
+      return render(true);
+    }
+    const adding = jk.dataset.jkAdd !== undefined;
+    if (!adding && !confirm("Stop searching this site?")) return;
+    jk.disabled = true;
+    jk.textContent = adding ? "Adding…" : "Removing…";
+    const r = await run(() => api(`/api/jackett/${adding ? "add" : "remove"}`, { id: adding ? jk.dataset.jkAdd : jk.dataset.jkRemove }));
+    if (r) {
+      jackettData = { ok: true, sites: r.sites };
+      if (jackettFound) jackettFound = jackettFound.filter((s) => s.id !== jk.dataset.jkAdd);
+      for (const k in searchCache) delete searchCache[k];
+      toast(adding ? "Added. It's being searched from now on" : "Removed");
+    }
+    return render(true);
+  }
   const fol = e.target.closest("[data-follow]");
   if (fol) {
     e.preventDefault();
@@ -932,7 +1033,20 @@ document.addEventListener("click", async (e) => {
     toast("Looking it up…");
   }
 });
+document.addEventListener("change", async (e) => {
+  const sel = e.target.closest("[data-pref]");
+  if (!sel) return;
+  const r = await run(() => api("/api/prefs", { [sel.dataset.pref]: sel.value }));
+  if (r) { prefsData.prefs = r.prefs; toast("Saved"); }
+});
 document.addEventListener("submit", async (e) => {
+  if (e.target.id === "jk-form") {
+    e.preventDefault();
+    jackettQuery = $("jk-input").value.trim();
+    const r = await run(() => api(`/api/jackett/catalog?q=${encodeURIComponent(jackettQuery)}`));
+    if (r) jackettFound = r.sites;
+    return render(true);
+  }
   if (e.target.id === "src-form") {
     e.preventDefault();
     const f = new FormData(e.target);

@@ -45,12 +45,24 @@ def setup_qbittorrent(cfg, assume_yes: bool) -> int:
     return 0
 
 
-async def serve(cfg, host: str, headless: bool) -> None:
+async def serve(cfg, host: str, headless: bool, log_file: str | None = None) -> None:
     import uvicorn
 
     from .app import create_app
 
-    app = create_app(cfg, headless_player=headless)
+    # On Windows, asyncio logs a full traceback every time a phone or the TV
+    # drops its connection mid-request ("WinError 10054"). That's normal life
+    # on Wi-Fi, not an error; keep it out of the log.
+    loop = asyncio.get_running_loop()
+    default_handler = loop.get_exception_handler()
+
+    def quiet_disconnects(loop, context):
+        if isinstance(context.get("exception"), (ConnectionResetError, ConnectionAbortedError)):
+            return
+        (default_handler or loop.default_exception_handler)(*((loop, context) if default_handler else (context,)))
+
+    loop.set_exception_handler(quiet_disconnects)
+    app = create_app(cfg, headless_player=headless, log_file=log_file)
     # log_config=None: we set up logging ourselves. uvicorn's own setup
     # crashes when there's no console (pythonw on Windows).
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=cfg.port, log_level="warning",
@@ -97,7 +109,7 @@ def main() -> int:
         return setup_qbittorrent(cfg, args.yes)
 
     try:
-        asyncio.run(serve(cfg, args.host, args.headless))
+        asyncio.run(serve(cfg, args.host, args.headless, args.log_file))
     except KeyboardInterrupt:
         pass
     except BaseException:
