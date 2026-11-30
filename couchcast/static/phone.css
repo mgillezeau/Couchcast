@@ -29,6 +29,13 @@ body.has-mini main { padding-bottom: calc(var(--tabbar-h) + var(--mini-h) + var(
 .pad { padding: 0 16px; }
 .banner { margin: 8px 16px; background: #3b1d1d; border: 1px solid #6b2b2b; color: #ffd4d4;
   border-radius: 12px; padding: 12px 14px; font-size: 14px; }
+.banner.warn-only { background: #33290f; border-color: #6b5519; color: #fde9b0; }
+.banner .problem { display: flex; align-items: center; gap: 12px; }
+.banner .problem + .problem { margin-top: 10px; padding-top: 10px; border-top: 1px solid #ffffff1f; }
+.banner .problem .meta { flex: 1; min-width: 0; }
+.banner .problem b { display: block; font-size: 14.5px; margin-bottom: 2px; }
+.banner .problem span { display: block; font-size: 13px; line-height: 1.4; opacity: .85; overflow-wrap: anywhere; }
+.banner .problem .btn { flex: none; background: #ffffff1c; border-color: #ffffff33; color: inherit; padding: 9px 14px; }
 
 /* ---------- sections & rows ---------- */
 .section { margin-top: 22px; }

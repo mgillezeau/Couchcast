@@ -84,7 +84,14 @@ def main() -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, handlers=handlers,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    cfg = load_config(args.config)
+    try:
+        cfg = load_config(args.config)
+    except Exception as e:
+        # Say it where start.ps1's "couldn't start" message will show it.
+        logging.getLogger("couchcast").error(
+            "CouchCast can't start: there's a mistake in %s (%s). Fix that line, or delete the "
+            "file and run the install line again to get a fresh one.", args.config or "config.toml", e)
+        return 1
 
     if args.command == "setup-qbittorrent":
         return setup_qbittorrent(cfg, args.yes)

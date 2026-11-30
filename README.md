@@ -63,6 +63,13 @@ the first time it starts, without downloading anything again.)
 (in `%LOCALAPPDATA%\CouchCast\app`). Logs are in
 `%LOCALAPPDATA%\CouchCast\couchcast.log`.
 
+### When something's wrong
+CouchCast checks itself and says what's wrong in plain words at the top of the
+phone app and on the TV: downloads not working, the video player missing, the
+download drive unplugged, or space running out. Where it can repair the
+problem itself there's a **Fix it** button on the phone. You shouldn't need to
+read the log.
+
 ### Nice to have
 - **Automatic sign-in.** CouchCast starts when Windows signs in, so after a
   reboot it waits at the lock screen until you sign in once.

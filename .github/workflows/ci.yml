@@ -1,0 +1,42 @@
+name: CI
+
+# Runs the tests on a clean Windows machine (where CouchCast is actually used)
+# and on Linux, from nothing but requirements.txt. That's the point: the bugs
+# that have reached people were ones a developer's own PC hid, like a package
+# that happened to be installed already.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install CouchCast's packages (and nothing else)
+        run: python -m pip install -r requirements.txt pytest
+
+      # The player and download-engine tests need the real programs. They are
+      # skipped when a program is missing, so a failed install here doesn't
+      # fail the build; it only means fewer checks ran.
+      - name: Install mpv and qBittorrent (Windows)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: choco install mpv qbittorrent -y --no-progress
+      - name: Install mpv and qBittorrent (Linux)
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: sudo apt-get update && sudo apt-get install -y mpv qbittorrent-nox
+
+      - name: Tests
+        run: python -m pytest tests -v -rs

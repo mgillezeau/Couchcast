@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import engine
+from . import engine, health
 from .config import Config, find_mpv, find_qbittorrent
 from .db import DB
 from .catalog import Catalog
@@ -74,6 +74,8 @@ class CouchCast:
             self.qbit = Qbit(q.url, q.username, q.password,
                              diagnose=lambda: engine.why_webui_is_down(engine.default_log()))
         self._qbit_failures = 0
+        self._engine_error: str | None = None
+        self._storage_health: tuple[float, dict | None] = (0.0, None)
         self.library = Library(self.qbit, self.db, cfg.download_dir, cfg.ready_bytes,
                                cfg.data_dir / "downloads")
         self.catalog = Catalog(self.library)
@@ -122,11 +124,13 @@ class CouchCast:
             v = await self.qbit.ensure_running(exe, q.launch or q.managed)
             log.info("qBittorrent %s connected", v)
             self._qbit_failures = 0
+            self._engine_error = None
             self.library.error = None
             await self._finish_adopting()
         except QbitError as e:
             log.error("%s", e)
             self._qbit_failures += 1
+            self._engine_error = str(e)   # the reason; library.error only knows "not reachable"
             self.library.error = str(e)
 
     def _qbit_retry_delay(self) -> float:
@@ -386,9 +390,14 @@ class CouchCast:
         self._storage = (time.monotonic(), info)
         return info
 
+    def extra_problems(self) -> list[dict]:
+        """Problems that aren't about the engine, player or disk (see health.py)."""
+        return []
+
     # state -------------------------------------------------------------------
     def state(self) -> dict:
         snap = self.library.snapshot()
+        snap["health"] = health.problems(self)
         snap["catalog"] = self.catalog.build()
         snap["metadata_enabled"] = self.metadata.enabled
         snap["player"] = self.player.state()
@@ -498,6 +507,20 @@ def create_app(cfg: Config, headless_player: bool = False) -> FastAPI:
             return await req.json()
         except Exception:
             return {}
+
+    @app.get("/api/health")
+    async def get_health():
+        return {"problems": health.problems(cc)}
+
+    @app.post("/api/health/fix")
+    async def fix_health(req: Request):
+        b = await body(req)
+        try:
+            await health.fix(cc, str(b.get("id") or ""))
+        except RuntimeError as e:
+            raise HTTPException(409, f"Couldn't fix it: {e}")
+        cc.kick()
+        return {"ok": True, "problems": health.problems(cc)}
 
     @app.post("/api/add")
     async def add(req: Request):

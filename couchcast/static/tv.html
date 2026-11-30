@@ -42,7 +42,9 @@ function render(s) {
   const c = s.catalog || { shows: [], movies: [], continue: [], recent: [] };
   const show = (id) => c.shows.find((x) => x.id === id), movie = (id) => c.movies.find((x) => x.id === id);
   const bar = (p) => (p > 0 ? `<div class="bar"><i style="width:${p}%"></i></div>` : "");
-  let html = s.error ? `<div class="error">${esc(s.error)}</div>` : "";
+  // Problems, in plain words. The phone has the button that fixes them.
+  let html = (s.health || []).filter((p) => p.level === "error").map((p) =>
+    `<div class="error"><b>${esc(p.title)}.</b> ${esc(p.detail)}${p.fix ? " Open CouchCast on your phone and tap <b>" + esc(p.fix) + "</b>." : ""}</div>`).join("");
   const cw = c.continue.slice(0, 4).map((x) => {
     if (x.kind === "show") {
       const sh = show(x.id), n = sh?.next;

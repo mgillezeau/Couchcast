@@ -133,9 +133,21 @@ function renderChrome(r) {
     }
   });
 
-  const err = S?.error || (S && !S.player.available ? "mpv wasn't found on the PC. Install it or set player.mpv_path." : "");
-  $("error").textContent = err;
-  $("error").classList.toggle("hidden", !err);
+  renderHealth();
+}
+
+// What's wrong, in plain words, with a button when CouchCast can fix it.
+let fixing = null;
+function renderHealth() {
+  const el = $("error");
+  const list = S?.health || [];
+  const html = list.map((p) => `<div class="problem ${p.level}">
+      <div class="meta"><b>${esc(p.title)}</b><span>${esc(p.detail)}</span></div>
+      ${p.fix ? `<button class="btn small" data-fix-health="${esc(p.id)}" ${fixing === p.id ? "disabled" : ""}>${fixing === p.id ? "Fixing…" : esc(p.fix)}</button>` : ""}
+    </div>`).join("");
+  if (el._html !== html) { el.innerHTML = html; el._html = html; }
+  el.classList.toggle("hidden", !list.length);
+  el.classList.toggle("warn-only", list.length > 0 && list.every((p) => p.level === "warn"));
 }
 
 function setView(html) {
@@ -740,6 +752,15 @@ document.addEventListener("click", async (e) => {
     if (secs != null) player("seek_abs", secs);
     else if (v) toast("Use a time like 42:10");
     return;
+  }
+  const fixBtn = e.target.closest("[data-fix-health]");
+  if (fixBtn) {
+    fixing = fixBtn.dataset.fixHealth;
+    renderHealth();
+    const ok = await run(() => api("/api/health/fix", { id: fixing }));
+    fixing = null;
+    if (ok) toast("Fixed");
+    return renderHealth();
   }
   const kindBtn = e.target.closest("[data-kind]");
   if (kindBtn) { addKind = kindBtn.dataset.kind; return render(true); }

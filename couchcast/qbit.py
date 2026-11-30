@@ -116,8 +116,11 @@ class Qbit:
         if "nox" in exe.lower():
             args.append(f"--webui-port={port}")
         log.info("Starting qBittorrent: %s", " ".join(args))
-        self._proc = subprocess.Popen(args, stdin=subprocess.DEVNULL,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self._proc = subprocess.Popen(args, stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            raise QbitError(f"qBittorrent couldn't be started from {exe} ({e.strerror or e})") from e
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             await asyncio.sleep(1)
