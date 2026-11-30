@@ -5,9 +5,9 @@ name: CI
 # that have reached people were ones a developer's own PC hid, like a package
 # that happened to be installed already.
 on:
-  push:
-    branches: [main]
+  push:            # every branch, so work is tested before it's merged
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
