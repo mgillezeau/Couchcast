@@ -15,11 +15,18 @@ data_dir = "~/.couchcast"
 ready_bytes = 40_000_000
 
 [qbittorrent]
+# CouchCast runs qBittorrent with a profile of its own (settings, download
+# list and control port), kept in data_dir. A qBittorrent you use yourself is
+# left alone and can run at the same time.
+managed = true
+managed_port = 18765   # control port of CouchCast's own qBittorrent
+path = ""              # where qbittorrent.exe is; auto-detected when empty
+
+# Only used with managed = false, to make CouchCast share your own qBittorrent:
 url = "http://127.0.0.1:8080"
 username = ""          # leave empty if "bypass auth for localhost" is on
 password = ""
 launch = true          # start qBittorrent automatically if it isn't running
-path = ""              # auto-detected when empty
 
 [player]
 mpv_path = ""          # auto-detected when empty

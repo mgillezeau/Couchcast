@@ -73,9 +73,9 @@ if ($Elevated) {
             [IO.File]::WriteAllText("$Root\config.toml", $text, (New-Object Text.UTF8Encoding $false))
         }
 
-        Get-Process qbittorrent -ErrorAction SilentlyContinue | Stop-Process -Force
-        Start-Sleep -Seconds 2
-        & .venv\Scripts\python.exe -m couchcast setup-qbittorrent --yes | Out-Null
+        # No qBittorrent setup here: CouchCast keeps a qBittorrent profile of
+        # its own and sets it up each time it starts. A qBittorrent you use
+        # yourself is never closed or changed.
 
         Step "Letting your phone connect"
         # Home networks should be Private; CouchCast is only reachable on Private ones.

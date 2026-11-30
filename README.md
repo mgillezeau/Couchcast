@@ -53,7 +53,11 @@ What the installer does: installs Python, qBittorrent and mpv; saves videos to
 your microSD card if one is inserted (otherwise `Videos\CouchCast`); sets your
 home Wi-Fi to *Private* and opens CouchCast's port on private networks only;
 keeps the Ally awake while plugged in; and starts CouchCast when you sign in.
-qBittorrent's control panel is only reachable from the Ally itself.
+CouchCast runs qBittorrent with a profile of its own, so a qBittorrent you
+already use is never closed or changed, and both can run at once. Its control
+panel is only reachable from the Ally itself. (If you're updating from an
+older CouchCast that shared your qBittorrent: your downloads are carried over
+the first time it starts, without downloading anything again.)
 
 `windows\stop.ps1` stops CouchCast and `windows\start.ps1` starts it again
 (in `%LOCALAPPDATA%\CouchCast\app`). Logs are in
@@ -132,7 +136,8 @@ version won't fit in the free space.
   artwork files in torrents are skipped automatically.
 - Anyone on your home network can open the remote. There's no login.
 - Only download things you have the right to.
-- If qBittorrent quits or crashes, CouchCast restarts it within about 10 seconds.
+- If qBittorrent quits, crashes or stops answering, CouchCast closes its copy,
+  repairs its settings and starts it again within about 10 seconds.
 
 ## Running on Linux / developing
 
@@ -140,7 +145,6 @@ version won't fit in the free space.
 sudo apt install qbittorrent-nox mpv
 pip install -r requirements.txt
 cp config.example.toml config.toml
-python -m couchcast setup-qbittorrent   # while qBittorrent isn't running
 python -m couchcast                     # phone: http://<ip>:8765  TV: /tv
 python -m pytest tests
 ```

@@ -19,6 +19,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import engine
 from .config import Config, find_mpv, find_qbittorrent
 from .db import DB
 from .catalog import Catalog
@@ -61,7 +62,18 @@ class CouchCast:
     def __init__(self, cfg: Config, headless_player: bool = False):
         self.cfg = cfg
         self.db = DB(cfg.data_dir / "couchcast.db")
-        self.qbit = Qbit(cfg.qbittorrent.url, cfg.qbittorrent.username, cfg.qbittorrent.password)
+        q = cfg.qbittorrent
+        self.engine_profile: Path | None = cfg.data_dir / "engine" if q.managed else None
+        if q.managed:
+            # CouchCast's own qBittorrent: private profile, its own port.
+            self.qbit = Qbit(f"http://127.0.0.1:{q.managed_port}",
+                             launch_args=[f"--profile={self.engine_profile}"],
+                             before_launch=self._prepare_engine,
+                             diagnose=lambda: engine.why_webui_is_down(engine.log_path(self.engine_profile)))
+        else:
+            self.qbit = Qbit(q.url, q.username, q.password,
+                             diagnose=lambda: engine.why_webui_is_down(engine.default_log()))
+        self._qbit_failures = 0
         self.library = Library(self.qbit, self.db, cfg.download_dir, cfg.ready_bytes,
                                cfg.data_dir / "downloads")
         self.catalog = Catalog(self.library)
@@ -90,14 +102,73 @@ class CouchCast:
         self._task = asyncio.create_task(self._loop())
         log.info("Phone remote: %s   TV screen: %s/tv", self.lan_url, self.lan_url)
 
+    def _prepare_engine(self) -> None:
+        """Runs right before CouchCast starts its own qBittorrent: close a
+        stuck copy, carry downloads over on the first run, repair settings."""
+        profile = self.engine_profile
+        engine.stop(profile)
+        adopted = engine.adopt_downloads(profile)
+        if adopted:
+            self.db.set_setting("engine_adopted", {"hashes": adopted, "at": time.time()})
+        engine.configure(engine.ini_path(profile), self.cfg.qbittorrent.managed_port, self.cfg.download_dir)
+
     async def _connect_qbit(self) -> None:
         self._last_qbit_try = time.monotonic()
+        q = self.cfg.qbittorrent
+        exe = find_qbittorrent(self.cfg)
         try:
-            v = await self.qbit.ensure_running(find_qbittorrent(self.cfg), self.cfg.qbittorrent.launch)
+            if q.managed and not exe:
+                raise QbitError("qBittorrent isn't installed on this PC. Run the CouchCast install line again.")
+            v = await self.qbit.ensure_running(exe, q.launch or q.managed)
             log.info("qBittorrent %s connected", v)
+            self._qbit_failures = 0
+            self.library.error = None
+            await self._finish_adopting()
         except QbitError as e:
             log.error("%s", e)
+            self._qbit_failures += 1
             self.library.error = str(e)
+
+    def _qbit_retry_delay(self) -> float:
+        """Seconds to wait before trying to bring qBittorrent back: quick at
+        first, then backing off so a broken install isn't restarted forever."""
+        return min(300.0, 10.0 * 2 ** max(0, self._qbit_failures - 1))
+
+    async def _finish_adopting(self) -> None:
+        """After downloads were carried over to CouchCast's own qBittorrent:
+        re-verify the unfinished ones (their saved state may be a little old),
+        and take them off the qBittorrent they came from, keeping the files,
+        so two programs don't manage the same download."""
+        job = self.db.get_setting("engine_adopted")
+        if not job or not self.engine_profile:
+            return
+        try:
+            ours = {t["hash"]: t for t in await self.qbit.get("/torrents/info")}
+            if not job.get("rechecked"):
+                for h, t in ours.items():
+                    if h in job["hashes"] and t.get("progress", 0) < 1:
+                        await self.qbit.recheck(h)
+                job["rechecked"] = True
+                self.db.set_setting("engine_adopted", job)
+        except QbitError as e:
+            log.warning("re-verifying carried-over downloads: %s", e)
+            return
+        q = self.cfg.qbittorrent
+        old = Qbit(q.url, q.username, q.password)
+        try:
+            theirs = {t["hash"] for t in await old.torrents()}
+            for h in job["hashes"]:
+                if h in theirs and h in ours:  # only once our copy really has it
+                    await old.delete(h, delete_files=False)
+            log.info("Took CouchCast's downloads off the qBittorrent at %s (files kept)", q.url)
+            self.db.delete_setting("engine_adopted")
+        except QbitError:
+            # That qBittorrent isn't running. Try again next time we connect,
+            # for a week; after that leave it be.
+            if time.time() - job.get("at", 0) > 7 * 86400:
+                self.db.delete_setting("engine_adopted")
+        finally:
+            await old.close()
 
     async def _watch_jackett(self) -> None:
         """Connect Jackett automatically once it's installed and running."""
@@ -125,7 +196,7 @@ class CouchCast:
         while True:
             try:
                 await self.library.refresh()
-                if self.library.error and time.monotonic() - self._last_qbit_try > 10:
+                if self.library.error and time.monotonic() - self._last_qbit_try > self._qbit_retry_delay():
                     await self._connect_qbit()  # qBittorrent quit or crashed: bring it back
                 await self._autoplay()
                 self._track_speed()

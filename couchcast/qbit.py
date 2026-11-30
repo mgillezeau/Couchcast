@@ -36,10 +36,17 @@ def infohash_from_magnet(uri: str) -> str | None:
 
 
 class Qbit:
-    def __init__(self, url: str, username: str = "", password: str = ""):
+    def __init__(self, url: str, username: str = "", password: str = "",
+                 launch_args: list[str] | None = None, before_launch=None, diagnose=None):
+        """launch_args / before_launch: extra arguments for qBittorrent, and
+        something to run right before starting it, when CouchCast runs a copy
+        of its own. diagnose: returns why the Web UI is down, if known."""
         self.url = url.rstrip("/")
         self.username = username
         self.password = password
+        self.launch_args = launch_args or []
+        self.before_launch = before_launch
+        self.diagnose = diagnose
         # trust_env=False: never route local qBittorrent calls through a system proxy
         self.client = httpx.AsyncClient(base_url=self.url + "/api/v2", timeout=15, trust_env=False)
         self._logged_in = False
@@ -90,7 +97,7 @@ class Qbit:
         except QbitError:
             if not (launch and exe):
                 raise
-        if self._proc and self._proc.poll() is None:
+        if self._proc and self._proc.poll() is None and not self.before_launch:
             # Ours is still running but its Web UI isn't answering. Launching
             # it again wouldn't help: the new copy just pops the running one's
             # window up on the TV and exits.
@@ -99,10 +106,13 @@ class Qbit:
                 f"{self.url}. Close qBittorrent, run `python -m couchcast "
                 "setup-qbittorrent`, and check qBittorrent's log."
             )
-        if self._proc:
+        if self._proc and self._proc.poll() is not None:
             log.warning("qBittorrent exited (code %s), restarting it", self._proc.returncode)
+        if self.before_launch:
+            # CouchCast's own copy: close a stuck one and repair its settings.
+            await asyncio.to_thread(self.before_launch)
         port = urlparse(self.url).port or 8080
-        args = [exe]
+        args = [exe, *self.launch_args]
         if "nox" in exe.lower():
             args.append(f"--webui-port={port}")
         log.info("Starting qBittorrent: %s", " ".join(args))
@@ -116,9 +126,13 @@ class Qbit:
             except QbitError:
                 if self._proc.poll() is not None:
                     break
+        why = self.diagnose() if self.diagnose else None
+        if self.before_launch:
+            raise QbitError("The download engine (qBittorrent) didn't start"
+                            + (f": {why}." if why else ". CouchCast will keep trying."))
         raise QbitError(
-            "qBittorrent didn't come up. Run `python -m couchcast setup-qbittorrent` "
-            "to enable its Web UI, then try again."
+            "qBittorrent didn't come up" + (f": {why}" if why else "")
+            + ". Run `python -m couchcast setup-qbittorrent` to enable its Web UI, then try again."
         )
 
     # torrents ----------------------------------------------------------------

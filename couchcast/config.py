@@ -14,6 +14,11 @@ IS_WINDOWS = sys.platform == "win32"
 
 @dataclass
 class QbitConfig:
+    # managed: CouchCast runs qBittorrent with a profile of its own (see
+    # engine.py) and leaves any qBittorrent you use yourself alone. Set it to
+    # false to make CouchCast use your qBittorrent at `url` instead.
+    managed: bool = True
+    managed_port: int = 18765
     url: str = "http://127.0.0.1:8080"
     username: str = ""
     password: str = ""
