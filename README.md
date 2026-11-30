@@ -133,6 +133,20 @@ See `config.example.toml`. The ones you're most likely to change:
   smaller download. **Faster** and **Best quality** are offered alongside.
   Camera recordings, samples, clips and dead torrents are never recommended.
 
+## Following a show
+
+Open a show in your library and tap **Follow**. From then on CouchCast keeps
+an eye on its episode list, and when a new episode has aired it searches your
+sources, picks the version it would have recommended had you searched
+yourself, and downloads it. Your phone says when it's ready. Home shows what
+you follow and when the next episode airs.
+
+It's deliberately modest: only episodes after the last one you have, only
+ones that aired in the last two weeks (following a show you're seasons behind
+on doesn't download the seasons), and no cinema recordings or season packs.
+An episode nobody is sharing yet is looked for again every few hours. It
+needs a search source, and the show needs to be matched (artwork showing).
+
 ## Freeing up space
 
 The **Downloads** tab shows how full the drive is, and how much of it

@@ -219,6 +219,7 @@ function homeView() {
     html += section("Downloading", `<div class="list">${active.slice(0, 3).map(dlRow).join("")}</div>`, active.length > 3 ? `<a href="#/downloads">See all</a>` : "");
   }
   const recent = c.recent.map((r) => (r.kind === "show" ? findShow(r.id) : findMovie(r.id))).filter(Boolean);
+  html += followingSection();
   if (recent.length) html += section("Recently Added", `<div class="rail" data-rail="recent">${recent.map(posterCard).join("")}</div>`);
   if (c.shows.length) html += section("TV Shows", `<div class="rail" data-rail="shows">${c.shows.map(posterCard).join("")}</div>`, `<a href="#/library" data-seg-link="shows">See all</a>`);
   if (c.movies.length) html += section("Movies", `<div class="rail" data-rail="movies">${c.movies.map(posterCard).join("")}</div>`, `<a href="#/library" data-seg-link="movies">See all</a>`);
@@ -271,11 +272,38 @@ function showView(id) {
   return `${heroBlock(s, facts)}
     <div class="actions">${btn}<button class="btn-ghost" data-show-menu="${esc(id)}" aria-label="More">${I.more}</button></div>
     ${n && n.title && n.ready ? `<div class="next-note">${n.position > 15 ? "Continue" : "Next"}: ${esc(n.title)}</div>` : ""}
+    ${followBlock(s)}
     ${d?.summary ? `<div class="summary clamp" data-toggle-clamp>${esc(d.summary)}</div>` : ""}
     ${s.seasons.length > 1 ? `<div class="seasons">${s.seasons.map((x) => `<button class="chip ${x === season ? "on" : ""}" data-season="${x}" data-show="${esc(id)}">Season ${x}</button>`).join("")}</div>` : `<div style="height:14px"></div>`}
     <div class="season-tools"><span>${s.seasons.length > 1 ? `Season ${season} · ` : ""}${eps.length} episode${eps.length === 1 ? "" : "s"} · ${watchedN} watched</span>
       <button class="link" data-mark-season="${esc(id)}" data-watched="${watchedN === eps.length ? "0" : "1"}">${watchedN === eps.length ? "Mark unwatched" : "Mark all watched"}</button></div>
     ${eps.map(epRow).join("")}`;
+}
+
+// Following: new episodes of this show download by themselves.
+const followInfo = (id) => (S.following || []).find((f) => f.id === id);
+function followStatus(f) {
+  if (!f.matched) return "CouchCast couldn't find this show's episode list. Use “Fix match” in the ⋯ menu.";
+  if (f.getting.length) return `${f.getting.join(", ")} downloading`;
+  if (f.status) return f.status;
+  if (f.next) return `Next: ${f.next.code}${f.next.airdate ? ` · ${fmtDate(f.next.airdate)}` : ""}`;
+  return "Up to date. No new episodes announced.";
+}
+function followBlock(s) {
+  const f = s.followed && followInfo(s.id);
+  return `<div class="follow ${f ? "on" : ""}">
+      <div class="meta"><b>${f ? "Following" : "Follow this show"}</b>
+        <span>${f ? esc(followStatus(f)) : "New episodes download by themselves when they air."}</span></div>
+      <button class="btn small ${f ? "" : "primary"}" data-follow="${esc(s.id)}" data-on="${f ? 0 : 1}">${f ? "Unfollow" : "Follow"}</button>
+    </div>`;
+}
+function followingSection() {
+  const list = S.following || [];
+  if (!list.length) return "";
+  return section("Following", `<div class="list">${list.map((f) => `
+    <a class="row" ${f.in_library ? `href="#/show/${encodeURIComponent(f.id)}"` : ""} style="color:inherit;text-decoration:none">
+      <div class="meta"><div class="t">${esc(f.title)}</div><div class="s">${esc(followStatus(f))}</div></div>
+      ${f.in_library ? "" : `<button class="btn small" data-follow="${esc(f.id)}" data-on="0">Unfollow</button>`}</a>`).join("")}</div>`);
 }
 
 function epRow(e) {
@@ -798,6 +826,16 @@ document.addEventListener("click", async (e) => {
     fixing = null;
     if (ok) toast("Fixed");
     return renderHealth();
+  }
+  const fol = e.target.closest("[data-follow]");
+  if (fol) {
+    e.preventDefault();
+    const on = fol.dataset.on === "1";
+    fol.disabled = true;
+    if (await run(() => api("/api/follow", { id: fol.dataset.follow, follow: on }))) {
+      toast(on ? "Following. New episodes will download by themselves" : "Unfollowed");
+    }
+    return;
   }
   const upd = e.target.closest("[data-update],[data-update-check]");
   if (upd) {

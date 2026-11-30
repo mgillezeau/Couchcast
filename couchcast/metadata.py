@@ -109,7 +109,26 @@ class Metadata:
                 if (s.get("premiered") or "").startswith(str(year)):
                     show = s
                     break
-        r = await self.client.get(f"https://api.tvmaze.com/shows/{show['id']}", params={"embed": "episodes"})
+        return await self._show_by_id(show["id"])
+
+    async def refresh_show(self, key: str) -> dict | None:
+        """Fetch a matched show's episode list again (new episodes get
+        announced, air dates move). Returns the fresh data, or what we
+        already had if TVmaze can't be reached."""
+        row = self.db.all_meta().get(key) or {}
+        data = row.get("data")
+        if not self.enabled or not data or data.get("source") != "tvmaze":
+            return data
+        try:
+            fresh = await self._show_by_id(data["id"])
+        except (httpx.HTTPError, KeyError, ValueError) as e:
+            log.info("couldn't refresh %s: %s", key, e)
+            return data
+        self.db.save_meta(key, fresh)
+        return fresh
+
+    async def _show_by_id(self, show_id: int) -> dict:
+        r = await self.client.get(f"https://api.tvmaze.com/shows/{show_id}", params={"embed": "episodes"})
         r.raise_for_status()
         show = r.json()
         episodes = {}
@@ -120,6 +139,7 @@ class Metadata:
                 "name": e.get("name"),
                 "summary": _text(e.get("summary")),
                 "airdate": e.get("airdate"),
+                "airstamp": e.get("airstamp"),   # exact time it airs, with time zone
                 "runtime": e.get("runtime"),
                 "still": _img((e.get("image") or {}).get("medium")),
             }

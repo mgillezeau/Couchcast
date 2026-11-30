@@ -24,6 +24,7 @@ from . import engine, health
 from .config import Config, find_mpv, find_qbittorrent
 from .db import DB
 from .catalog import Catalog
+from .follows import Follows
 from .library import Library, pretty_title
 from .metadata import Metadata
 from .player import Player
@@ -79,6 +80,7 @@ class CouchCast:
         self._started_at = time.monotonic()
         self._last_playing = time.monotonic()
         self.updates = Updates(self.db, cfg.updates.check, cfg.updates.auto)
+        self.follows = Follows(self)
         # Changes whenever the pages' files change; open pages reload when it does.
         self.static_version = hashlib.sha1(
             b"".join(p.read_bytes() for p in sorted(STATIC.iterdir()) if p.is_file())).hexdigest()[:10]
@@ -219,6 +221,8 @@ class CouchCast:
                         await self.library.refresh()
                 await self._autoplay()
                 self._check_updates()
+                if not self.library.error:
+                    asyncio.create_task(self.follows.tick())   # new episodes of followed shows
                 self._track_speed()
                 self._fetch_metadata()
                 if time.monotonic() - self._last_save > 5:
@@ -436,6 +440,10 @@ class CouchCast:
         snap["update"] = self.updates.state()
         snap["app_version"] = self.static_version
         snap["catalog"] = self.catalog.build()
+        followed = self.follows.all()
+        for s in snap["catalog"]["shows"]:
+            s["followed"] = s["id"] in followed
+        snap["following"] = self.follows.snapshot(snap["catalog"]) if followed else []
         snap["metadata_enabled"] = self.metadata.enabled
         snap["player"] = self.player.state()
         cur = self.player.current if snap["player"]["playing"] else None
@@ -557,6 +565,20 @@ def create_app(cfg: Config, headless_player: bool = False) -> FastAPI:
             raise HTTPException(409, f"Couldn't fix it: {e}")
         cc.kick()
         return {"ok": True, "problems": health.problems(cc)}
+
+    @app.post("/api/follow")
+    async def follow(req: Request):
+        b = await body(req)
+        sid = str(b.get("id") or "")
+        if b.get("follow", True):
+            show = cc.catalog.find("show", sid)
+            if not show:
+                raise HTTPException(404, "That show isn't in your library")
+            cc.follows.follow(show)
+        else:
+            cc.follows.unfollow(sid)
+        cc.kick()
+        return {"ok": True, "followed": cc.follows.is_followed(sid)}
 
     @app.get("/api/update")
     async def update_check():
