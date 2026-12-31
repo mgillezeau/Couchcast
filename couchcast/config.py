@@ -35,6 +35,8 @@ class PlayerConfig:
 
 @dataclass
 class SearchConfig:
+    jackett: str = "auto"  # auto, managed or external
+    jackett_port: int = 19175
     archive: bool = False           # no longer used; kept so older config.toml files still load
     max_resolution: int = 1080      # "Recommended" won't go above this
     sources: list[dict] = field(default_factory=list)  # [{name, url, apikey}] Torznab feeds

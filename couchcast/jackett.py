@@ -11,6 +11,8 @@ password into CouchCast to pass along isn't something it should ask for.
 
 from __future__ import annotations
 
+import asyncio
+import re
 import json
 import logging
 import os
@@ -53,6 +55,18 @@ class Jackett:
         cfg = server_config()
         return f"http://127.0.0.1:{cfg.get('Port') or 9117}" if cfg else None
 
+    @staticmethod
+    def validate(site_id: str):
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", site_id):
+            raise JackettError("Invalid site ID.")
+
+    async def ready(self):
+        async with httpx.AsyncClient(trust_env=False, timeout=3) as c:
+            try:
+                return (await c.get(self.base_url() + "/UI/Login")).status_code < 400
+            except httpx.HTTPError:
+                return False
+
     async def _client(self) -> httpx.AsyncClient:
         """A signed-in client. With no admin password set (the default),
         visiting the login page signs you in; with one set, we can't."""
@@ -77,6 +91,8 @@ class Jackett:
     def _site(i: dict) -> dict:
         return {"id": i.get("id"), "name": i.get("name") or i.get("id"),
                 "description": (i.get("description") or "")[:160], "language": i.get("language") or "",
+                "categories": sorted({str(cap["ID"])[0] for cap in i.get("caps", [])
+                                      if len(str(cap.get("ID", ""))) == 4}),
                 "type": i.get("type") or "public", "error": i.get("last_error") or None}
 
     async def sites(self) -> list[dict]:
@@ -92,7 +108,7 @@ class Jackett:
         finally:
             await c.aclose()
 
-    async def catalog(self, query: str = "", limit: int = 40) -> list[dict]:
+    async def catalog(self, query: str = "", limit: int = 40, *, language="", category="") -> list[dict]:
         """Sites that could be added, best matches for `query` first. Ones
         needing an account come last and are marked."""
         c = await self._client()
@@ -107,6 +123,10 @@ class Jackett:
         q = query.strip().lower()
         if q:
             items = [s for s in items if q in s["name"].lower() or q in s["description"].lower()]
+        if language:
+            items = [s for s in items if s["language"].lower().startswith(language.lower())]
+        if category:
+            items = [s for s in items if category in s["categories"]]
         items.sort(key=lambda s: (s["type"] != "public", not s["name"].lower().startswith(q) if q else False,
                                   s["name"].lower()))
         return items[:limit]
@@ -114,6 +134,7 @@ class Jackett:
     async def add(self, site_id: str) -> None:
         """Add a site with its default settings (what "Add indexer" then
         "Okay" does in Jackett's dashboard)."""
+        self.validate(site_id)
         c = await self._client()
         try:
             r = await c.get(f"/api/v2.0/indexers/{site_id}/config")
@@ -139,6 +160,7 @@ class Jackett:
             await c.aclose()
 
     async def remove(self, site_id: str) -> None:
+        self.validate(site_id)
         c = await self._client()
         try:
             r = await c.delete(f"/api/v2.0/indexers/{site_id}")
@@ -148,3 +170,26 @@ class Jackett:
             raise JackettError(f"Jackett didn't answer ({e.__class__.__name__}).") from e
         finally:
             await c.aclose()
+
+    async def test_all(self) -> list[dict]:
+        sites = await self.sites()
+        limit = asyncio.Semaphore(4)
+        c = await self._client()
+
+        async def test(site):
+            self.validate(site["id"])
+            async with limit:
+                try:
+                    r = await c.post(f"/api/v2.0/indexers/{site['id']}/test")
+                    site["error"] = None if r.status_code == 204 else "Test failed"
+                except httpx.HTTPError:
+                    site["error"] = "No response"
+                site["tested"] = True
+
+        try:
+            async with asyncio.TaskGroup() as group:
+                for site in sites:
+                    group.create_task(test(site))
+        finally:
+            await c.aclose()
+        return sites

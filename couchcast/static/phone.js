@@ -488,7 +488,7 @@ function autoplayPref() {
 }
 
 // ---------------------------------------------------------------- search
-const searchCache = {};   // query -> response
+const searchCache = Object.create(null);   // query -> response
 const titleCache = {};    // title id -> ranked title
 const showAll = new Set();
 
@@ -569,30 +569,47 @@ function loadJackett() {
   api("/api/jackett").then((r) => (jackettData = r)).catch((e) => (jackettData = { ok: false, reason: e.message, sites: [] }))
     .finally(() => { jackettLoading = false; render(true); });
 }
+let jkLanguage = "", jkCategory = "", jkLimit = 20, jkTesting = false;
 function jackettSites() {
   const d = jackettData;
   if (!d) { loadJackett(); return `<div class="muted">Checking Jackett…</div>`; }
-  if (!d.ok) return `<div>${esc(d.reason)}</div>`;
-  const row = (s, btn) => `<div class="row"><div class="meta"><div class="t">${esc(s.name)}${s.type !== "public" ? ` <span class="badge">NEEDS ACCOUNT</span>` : ""}</div>
-      <div class="s">${esc([s.language, s.description].filter(Boolean).join(" · "))}</div></div>${btn}</div>`;
-  let html = `<div class="list" style="margin:0 -16px">${d.sites.map((s) => row(s, `<button class="btn small" data-jk-remove="${esc(s.id)}">Remove</button>`)).join("")
-    || `<div class="row"><div class="meta"><div class="s">No sites yet. Search below and add the ones you want.</div></div></div>`}</div>
-    <form class="field" id="jk-form" autocomplete="off" style="padding:12px 0 0">
-      <input id="jk-input" type="search" placeholder="Find a site to add…" value="${esc(jackettQuery)}" enterkeyhint="search">
-    </form>`;
+  if (!d.ok) return `<div>${esc(d.reason)} <button class="btn small" data-jk-refresh>Retry</button></div>`;
+  const row = (s, action) => `<div class="row"><div class="meta"><div class="t">${esc(s.name)}</div>
+    <div class="s">${esc([s.language, s.type !== "public" ? "Account required" : "", s.description].filter(Boolean).join(" · "))}</div>
+    ${s.error ? '<div class="s" style="color:var(--warn)">Unavailable at last check</div>' :
+      s.tested ? '<div class="s" style="color:var(--good)">Working</div>' : ""}</div>${action}</div>`;
+  const enabled = d.sites.filter(s => s.enabled);
+  const failed = enabled.filter(s => s.error).length;
+  const option = (k, label, value) => `<option value="${esc(k)}" ${value === k ? "selected" : ""}>${esc(label)}</option>`;
+  const langs = [...new Set((jackettFound || []).map(s => s.language.split("-")[0]).filter(Boolean))].sort();
+  const names = typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames(["en"], {type:"language"}) : null;
+  let html = `<div class="jk-line"><b>${enabled.length} enabled${failed ? ` · ${failed} unavailable` : ""}</b>
+    ${d.sites.length ? `<button class="btn small" data-jk-test ${jkTesting ? "disabled" : ""}>${jkTesting ? "Testing…" : "Test all"}</button>` : ""}</div>
+    <div class="list" style="margin:0 -16px">${d.sites.map(s => row(s, `<div class="jk-actions">
+      <button class="btn small ${s.enabled ? "primary" : ""}" role="switch" aria-checked="${s.enabled}" aria-label="Search ${esc(s.name)}" data-jk-toggle="${esc(s.id)}">${s.enabled ? "On" : "Off"}</button>
+      <button class="link" data-jk-remove="${esc(s.id)}">Remove</button></div>`)).join("")}</div>
+    <form id="jk-form" class="src-form jk-form" autocomplete="off">
+      <div class="jk-line"><input id="jk-input" type="search" aria-label="Site name" placeholder="Find sites…" value="${esc(jackettQuery)}">
+      <button class="btn small primary">${jackettFound ? "Find" : "Browse sites"}</button></div>`;
   if (jackettFound) {
-    html += `<div class="list" style="margin:8px -16px 0">${jackettFound.map((s) => row(s, s.type === "public"
-      ? `<button class="btn small primary" data-jk-add="${esc(s.id)}">Add</button>` : "")).join("")
-      || `<div class="row"><div class="meta"><div class="s">No site by that name.</div></div></div>`}</div>
-      <div class="muted" style="font-size:12px;margin-top:8px">Sites that need an account are added in Jackett on the PC.</div>`;
+    html += `<div class="jk-line"><select id="jk-language" aria-label="Language"><option value="">All languages</option>
+      ${langs.map(k => option(k, names && /^[a-z]{2,3}$/i.test(k) ? names.of(k) : k, jkLanguage)).join("")}</select>
+      <select id="jk-category" aria-label="Category"><option value="">All categories</option>
+      ${[["2","Movies"],["5","TV"],["3","Audio"],["7","Books"],["4","PC"],["1","Console"]].map(([k,v]) => option(k,v,jkCategory)).join("")}</select></div>`;
   }
+  html += "</form>";
+  if (!jackettFound) return html;
+  const matches = jackettFound.filter(s => (!jkLanguage || s.language.split("-")[0] === jkLanguage)
+    && (!jkCategory || s.categories.includes(jkCategory))
+    && (s.name + " " + s.description).toLowerCase().includes(jackettQuery.toLowerCase()));
+  html += `<div class="muted">${matches.length} sites · Add sites requiring an account on the PC.</div>
+    <div class="list" style="margin:8px -16px">${matches.slice(0,jkLimit).map(s => row(s, s.type === "public"
+      ? `<button class="btn primary small" data-jk-add="${esc(s.id)}">Add</button>` : "")).join("")}</div>
+    ${matches.length > jkLimit ? '<button class="btn small" data-jk-more>Show more</button>' : ""}`;
   return html;
 }
 
-// ---------------------------------------------------------------- sources
-let sourcesData = null, sourcesLoading = false, addKind = "web", jackettInstalling = false;
-const JACKETT_CMD = "irm https://raw.githubusercontent.com/mgillezeau/couchcast/main/windows/add-jackett.ps1 | iex";
-
+let sourcesData = null, sourcesLoading = false, addKind = "web", jkTimer;
 function loadSources() {
   if (sourcesLoading) return;
   sourcesLoading = true;
@@ -616,19 +633,19 @@ function sourcesView() {
   </div>`);
   const j = d.jackett, js = d.sources.find((s) => s.jackett);
   let jackett;
-  if (js) {
-    jackett = `<div style="margin-bottom:10px">Jackett is connected. Its sites are searched all at once:</div>${jackettSites()}`;
-  } else if (j.installed) {
-    jackett = `Jackett is installed but not connected. ${j.dismissed ? "You removed it earlier." : "Is it running?"}
-      <div style="margin-top:10px"><button class="btn small" data-jackett>Connect Jackett</button></div>`;
+  if (j.managed && !j.dismissed && (j.status || !js || !js.ok)) {
+    jackett = esc(j.status || "Connecting to Jackett…");
+    clearTimeout(jkTimer);
+    jkTimer = setTimeout(() => { if (route().name === "sources") { jackettData = null; loadSources(); } }, 4000);
+  } else if (js) {
+    jackett = jackettSites();
+    if (j.url) jackett += `<div class="muted jk-help">For account settings, open ${esc(j.url)} on this PC.</div>`;
+  } else if (j.installed || j.dismissed) {
+    jackett = `<button class="btn small" data-jackett>Connect Jackett</button>`;
   } else {
-    jackett = `Jackett searches the sites you choose, all at once.
-      <div style="margin:10px 0"><button class="btn primary small" data-jk-install ${jackettInstalling ? "disabled" : ""}>${jackettInstalling ? "Installing…" : "Install Jackett"}</button></div>
-      ${jackettInstalling ? `Windows is asking for permission <b>on the TV</b>: choose <b>Yes</b> there once. This page updates by itself when Jackett is ready (a minute or two).`
-        : `Windows will ask for permission once, on the TV. After that you add and remove sites right here.`}
-      <div style="margin-top:12px;font-size:12px" class="muted">Or paste this into PowerShell on the PC:</div>
-      <div class="cmd" data-copy="${esc(JACKETT_CMD)}">${esc(JACKETT_CMD)}<span>Tap to copy</span></div>`;
+    jackett = "Start Jackett on the PC to connect automatically.";
   }
+  html += section("Search multiple sites with Jackett", `<div class="pad summary">${jackett}</div>`);
   const web = addKind === "web";
   html += section("Add a source", `<div class="seg"><button class="${web ? "on" : ""}" data-kind="web">A website</button>
       <button class="${web ? "" : "on"}" data-kind="torznab">Torznab feed</button></div>
@@ -641,7 +658,7 @@ function sourcesView() {
     <div class="pad muted" style="font-size:12.5px;margin-top:10px;line-height:1.55">${web
       ? `On the site, search for anything, then copy the address of the results page and put <b>{query}</b> where your search words were. For example, if searching for <i>cats</i> gives <i>https://example.com/search?q=cats</i>, enter <i>https://example.com/search?q={query}</i>. CouchCast picks up the magnet links from the results.`
       : `For Prowlarr, Jackett and other Torznab feeds. Addresses like http://127.0.0.1:… mean the PC itself.`}</div>`);
-  html += section("Or: many sites at once with Jackett", `<div class="pad summary" style="line-height:1.55">${jackett}</div>`);
+
   return html;
 }
 
@@ -668,19 +685,43 @@ function searchView(q) {
         <div class="meta"><div class="t">${esc(t.title)}</div>
           <div class="s">${[t.year, t.subtitle].filter(Boolean).map(esc).join(" · ")}</div></div></a>`).join(""));
   }
-  if (!res.sections.length) html += `<div class="empty">Nothing found for “${esc(q)}”.</div>`;
+  if (res.pending) html += `<div class="pad muted">Waiting for ${res.pending} more…</div>`;
+  else if (!res.sections.length) html += `<div class="empty">Nothing found for “${esc(q)}”.</div>`;
   for (const e of res.errors || []) html += `<div class="pad muted" style="font-size:12px">⚠ ${esc(e)}</div>`;
   return html;
 }
 
 const loading = new Set();
-function loadSearch(q) {
+async function loadSearch(q) {
   if (loading.has("s:" + q)) return;
   loading.add("s:" + q);
-  api(`/api/search?q=${encodeURIComponent(q)}`)
-    .then((r) => (searchCache[q] = r))
-    .catch((e) => (searchCache[q] = { error: e.message }))
-    .finally(() => { loading.delete("s:" + q); render(true); });
+  try {
+    const resp = await fetch(`/api/search/stream?q=${encodeURIComponent(q)}`);
+    if (!resp.ok || !resp.body) {
+      searchCache[q] = await api(`/api/search?q=${encodeURIComponent(q)}`);
+      return;
+    }
+    const reader = resp.body.getReader(), decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, {stream:true});
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      for (const line of lines) {
+        const result = JSON.parse(line);
+        searchCache[q] = result;
+        for (const sec of result.sections) for (const t of sec.titles) delete titleCache[t.id];
+      }
+      if (route().name === "search" && route().id === q) render();
+    }
+  } catch (e) {
+    searchCache[q] = {error: e.message};
+  } finally {
+    loading.delete("s:" + q);
+    render();
+  }
 }
 function loadTitle(id) {
   if (loading.has("t:" + id)) return;
@@ -704,7 +745,7 @@ function pickCard(t, r, i) {
     <div class="pick-q">${esc(r.quality)} · ${sizeText(r)}</div>
     <div class="pick-why ${r.smooth ? "" : "warn"}">${esc(r.why)}</div>
     ${noRoom ? `<div class="pick-why warn">Not enough free space (${fmtBytes(S.storage.free)} free)</div>` : ""}
-    <div class="pick-src">${esc(avail(r))} · ${esc(r.name)}</div>
+    <div class="pick-src">${esc(r.source)} · ${esc(avail(r))} · ${esc(r.name)}</div>
     <div class="pick-btns">
       <button class="btn ${big ? "primary" : ""}" data-get="${i}" data-auto="1">${I.download.replace("<svg", '<svg width="16" height="16" style="vertical-align:-3px"')} Download</button>
     </div></div>`;
@@ -732,7 +773,7 @@ function titleView(id) {
   if (open) {
     html += `<div class="list">${rels.map((r, i) => `<div class="row">
         <div class="meta"><div class="t">${esc(r.quality)} · ${sizeText(r)}${r.tag ? ` <span class="badge good">${esc(TAGS[r.tag].replace("★ ", ""))}</span>` : ""}</div>
-          <div class="s">${esc(avail(r))} · ${esc(r.why)}</div>
+          <div class="s">${esc(r.source)} · ${esc(avail(r))} · ${esc(r.why)}</div>
           <div class="s" style="font-size:11.5px;word-break:break-all">${esc(r.name)}</div></div>
         <button class="btn" data-get="${i}" data-auto="1" ${r.junk || !r.expected_speed ? "disabled" : ""}>Get</button></div>`).join("")}</div>`;
   }
@@ -898,30 +939,38 @@ document.addEventListener("click", async (e) => {
     if (await run(() => api("/api/restart", {}))) toast("Restarting…");
     return;
   }
-  const jk = e.target.closest("[data-jk-add],[data-jk-remove],[data-jk-install]");
-  if (jk) {
-    if (jk.dataset.jkInstall !== undefined) {
-      if (await run(() => api("/api/jackett/install", {}))) {
-        jackettInstalling = true;
-        // Jackett appears in the sources list once it's installed and running.
-        const watch = setInterval(() => {
-          if (route().name !== "sources") return;
-          api("/api/sources").then((r) => {
-            if (r.jackett.installed) { clearInterval(watch); jackettInstalling = false; jackettData = null; }
-            sourcesData = r; render(true);
-          }).catch(() => {});
-        }, 5000);
-        setTimeout(() => { clearInterval(watch); jackettInstalling = false; }, 300000);
-      }
-      return render(true);
+  if (e.target.closest("[data-jk-more]")) { jkLimit += 20; return render(true); }
+  if (e.target.closest("[data-jk-refresh]")) { jackettData = null; return render(true); }
+  if (e.target.closest("[data-jk-test]")) {
+    jkTesting = true; render(true);
+    const r = await run(() => api("/api/jackett/test", {}));
+    jkTesting = false;
+    if (r) jackettData = r;
+    return render(true);
+  }
+  const toggle = e.target.closest("[data-jk-toggle]");
+  if (toggle) {
+    toggle.disabled = true;
+    const changed = await run(() => api("/api/jackett/toggle", {
+      id: toggle.dataset.jkToggle, enabled: toggle.getAttribute("aria-checked") !== "true"
+    }));
+    if (changed) {
+      jackettData = changed;
+      for (const k in searchCache) delete searchCache[k];
     }
+    return render(true);
+  }
+  const jk = e.target.closest("[data-jk-add],[data-jk-remove]");
+  if (jk) {
     const adding = jk.dataset.jkAdd !== undefined;
-    if (!adding && !confirm("Stop searching this site?")) return;
+    if (!adding && !confirm("Remove this site and its settings from Jackett? Switch it off to keep its settings.")) return;
     jk.disabled = true;
     jk.textContent = adding ? "Adding…" : "Removing…";
     const r = await run(() => api(`/api/jackett/${adding ? "add" : "remove"}`, { id: adding ? jk.dataset.jkAdd : jk.dataset.jkRemove }));
     if (r) {
       jackettData = { ok: true, sites: r.sites };
+      if (!adding) { jackettFound = null; jkLanguage = ""; jkCategory = ""; }
+      loadSources();
       if (jackettFound) jackettFound = jackettFound.filter((s) => s.id !== jk.dataset.jkAdd);
       for (const k in searchCache) delete searchCache[k];
       toast(adding ? "Added. It's being searched from now on" : "Removed");
@@ -963,7 +1012,7 @@ document.addEventListener("click", async (e) => {
       await run(() => api("/api/sources/remove", { url: src.dataset.srcRemove }));
     } else {
       src.disabled = true;
-      if (await run(() => api("/api/sources/jackett", {}))) toast("Jackett connected");
+      if (await run(() => api("/api/sources/jackett", {}))) toast("Connecting to Jackett…");
     }
     for (const k in searchCache) delete searchCache[k];
     sourcesData = null;
@@ -1034,6 +1083,13 @@ document.addEventListener("click", async (e) => {
   }
 });
 document.addEventListener("change", async (e) => {
+  if (e.target.matches("#jk-language,#jk-category")) {
+    jkLanguage = $("jk-language").value;
+    jkCategory = $("jk-category").value;
+    jackettQuery = $("jk-input").value.trim();
+    jkLimit = 20;
+    return render(true);
+  }
   const sel = e.target.closest("[data-pref]");
   if (!sel) return;
   const r = await run(() => api("/api/prefs", { [sel.dataset.pref]: sel.value }));
@@ -1043,7 +1099,10 @@ document.addEventListener("submit", async (e) => {
   if (e.target.id === "jk-form") {
     e.preventDefault();
     jackettQuery = $("jk-input").value.trim();
-    const r = await run(() => api(`/api/jackett/catalog?q=${encodeURIComponent(jackettQuery)}`));
+    jkLimit = 20;
+    if (jackettFound) return render(true);
+    e.target.querySelector("button").textContent = "Loading…";
+    const r = await run(() => api("/api/jackett/catalog"));
     if (r) jackettFound = r.sites;
     return render(true);
   }
@@ -1065,7 +1124,12 @@ document.addEventListener("submit", async (e) => {
   if (e.target.id !== "search-form") return;
   e.preventDefault();
   const q = $("search-input").value.trim();
-  if (q) { delete searchCache[q]; location.hash = `#/search/${encodeURIComponent(q)}`; $("search-input").blur(); }
+  if (q) {
+    delete searchCache[q];
+    $("search-input").blur();
+    if (route().id === q) render(true);
+    else location.hash = `#/search/${encodeURIComponent(q)}`;
+  }
 });
 $("back").onclick = () => (history.length > 1 ? history.back() : (location.hash = "#/library"));
 $("add").onclick = () => S && addSheet();

@@ -34,6 +34,10 @@ fullscreen = true
 extra_args = []        # e.g. ["--hwdec=d3d11va"]
 
 [search]
+# Windows installs reuse existing Jackett or start a private copy automatically.
+# "managed" forces a private profile. "external" uses only a separate install.
+jackett = "auto"
+jackett_port = 19175
 # "Recommended" picks the best version up to this resolution that starts fast
 # and plays smoothly on your connection. 2160 allows 4K.
 max_resolution = 1080

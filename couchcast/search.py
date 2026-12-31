@@ -28,6 +28,7 @@ class Source:
     url: str
     apikey: str = ""
     kind: str = "torznab"   # or "web": a site's search page, url contains {query}
+    jackett: bool = False
 
 
 def is_local(url: str) -> bool:
@@ -36,7 +37,9 @@ def is_local(url: str) -> bool:
 
 
 class Search:
-    def __init__(self, sources: list[Source]):
+    def __init__(self, sources: list[Source], jackett=None):
+        self.jackett = jackett
+        self.disabled = set()
         self.sources = sources
         self.client = httpx.AsyncClient(timeout=25, follow_redirects=True,
                                         headers={"User-Agent": "CouchCast/1.0"})
@@ -50,17 +53,73 @@ class Search:
 
     # -------------------------------------------------------------- search
     async def search(self, query: str) -> dict:
-        jobs = [self._web_search(src, query) if src.kind == "web" else self._torznab_search(src, query)
-                for src in self.sources]
-        results = await asyncio.gather(*jobs, return_exceptions=True)
-        sections, errors = [], []
-        for name, res in zip([s.name for s in self.sources], results):
-            if isinstance(res, Exception):
-                log.warning("search %s failed: %s", name, res)
-                errors.append(f"{name}: {res}")
-            elif res:
-                sections.append({"source": name, "titles": res})
-        return {"sections": sections, "errors": errors}
+        async for snapshot in self.progress(query, self.jackett):
+            pass
+        return {"sections": snapshot["sections"], "errors": snapshot["errors"]}
+
+    async def progress(self, query: str, jackett=None):
+        """Stream complete snapshots. A locked dashboard still has its all-sites feed."""
+        jobs, errors = [], []
+        for src in self.sources:
+            if src.jackett and jackett:
+                from .jackett import JackettError
+                try:
+                    sites = await jackett.sites()
+                    for site in sites:
+                        jackett.validate(site["id"])
+                except JackettError:
+                    if self.disabled:
+                        errors.append("Cannot check enabled Jackett sites. Check the dashboard on the PC.")
+                        continue
+                else:
+                    for site in sites:
+                        if site["id"] in self.disabled:
+                            continue
+                        url = src.url.replace("/indexers/all/", f"/indexers/{site['id']}/")
+                        jobs.append(Source(site["name"], url, src.apikey))
+                    continue
+            jobs.append(src)
+
+        limit = asyncio.Semaphore(6)
+
+        async def fetch(src):
+            async with limit:
+                try:
+                    if src.kind == "web":
+                        from . import websource
+                        client = self.local_client if is_local(src.url) else self.client
+                        rows = await websource.search(client, src.url, query)
+                    else:
+                        rows = await self._torznab_search(src, query)
+                    return src, rows
+                except Exception as exc:
+                    # HTTP exceptions may contain the API key in the query string.
+                    log.warning("Search failed for %s (%s)", src.name, type(exc).__name__)
+                    return src, None
+
+        tasks = [asyncio.create_task(fetch(src)) for src in jobs]
+        unique = {}
+        if not tasks:
+            yield {"sections": [], "errors": errors, "pending": 0}
+            return
+        try:
+            for done, task in enumerate(asyncio.as_completed(tasks), 1):
+                src, rows = await task
+                if rows is None:
+                    errors.append(f"{src.name} did not return results. Try testing the source.")
+                for row in rows or []:
+                    match = re.search(r"(?i)urn:btih:([a-z0-9]+)", row["link"])
+                    info = row.get("infohash") or (match[1] if match else "")
+                    key = info.lower() if info else row["link"]
+                    if key not in unique or (row.get("seeders") or 0) > (unique[key].get("seeders") or 0):
+                        unique[key] = {**row, "source": src.name}
+                titles = self._group(Source("All sources", ""), list(unique.values()))
+                yield {"sections": [{"source": "All sources", "titles": titles}] if titles else [],
+                       "errors": list(errors), "pending": len(tasks) - done}
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _torznab_search(self, src: Source, query: str) -> list[dict]:
         params = {"t": "search", "q": query, "limit": "100"}
@@ -87,20 +146,11 @@ class Search:
             name = item.findtext("title") or ""
             if not link or not name:
                 continue
-            raws.append({"name": name, "link": link,
+            raws.append({"name": name, "link": link, "infohash": attrs.get("infohash"),
                          "size": int(attrs.get("size") or (enc.get("length") if enc is not None else 0)
                                      or item.findtext("size") or 0),
                          "seeders": int(attrs.get("seeders") or 0), "peers": int(attrs.get("peers") or 0)})
-        return self._group(src, raws)
-
-    async def _web_search(self, src: Source, query: str) -> list[dict]:
-        """A site's own search page: collect the magnet links on it, or on the
-        result pages it links to. Names, sizes and seeders are read from the
-        page where it shows them."""
-        from . import websource
-        client = self.local_client if is_local(src.url) else self.client
-        raws = await websource.search(client, src.url, query)
-        return self._group(src, raws)
+        return raws
 
     def _group(self, src: Source, raws: list[dict]) -> list[dict]:
         """Releases -> titles (a movie, a season pack, an episode)."""
@@ -116,7 +166,7 @@ class Search:
                 continue
             g["releases"].append({
                 **raw, "resolution": resolution_from_name(name),
-                "kind": kind, "videos": 10 if is_pack else 1, "source": src.name,
+                "kind": kind, "videos": 10 if is_pack else 1, "source": raw.get("source", src.name),
             })
         seeds = lambda g: max((r["seeders"] or 0) for r in g["releases"])  # noqa: E731
         out = sorted(groups.values(), key=lambda g: -seeds(g))

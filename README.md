@@ -85,9 +85,8 @@ After the install you shouldn't need to go back to the PC. In the phone app's
 - **Audio and subtitles:** your spoken and subtitle languages, when subtitles
   show (whenever available, only for foreign-language audio, or off), and
   their size. Changes apply straight away, even to what's playing.
-- **Search sources:** add websites and feeds, install Jackett (Windows asks
-  for permission once, on the TV), then add and remove Jackett's sites from
-  the phone. Sites that need an account are still added in Jackett itself.
+- **Search sources:** browse Jackett sites, switch them on or off, test them,
+  and add websites and feeds from the phone. Sites that need an account are still added in Jackett itself.
 - **Restart CouchCast** and **its log**, for when something seems stuck.
 
 ### When something's wrong
@@ -120,14 +119,25 @@ See `config.example.toml`. The ones you're most likely to change:
 
 - **Sources:** Search looks in the sources you add; there are none to begin
   with. Add them in the phone app under **Search → Manage sources**.
-  - **Jackett** searches the sites you choose, all at once. Install it by
-    pasting this into PowerShell on the PC:
-    ```powershell
-    irm https://raw.githubusercontent.com/mgillezeau/couchcast/main/windows/add-jackett.ps1 | iex
-    ```
-    (or tap **Install Jackett** on that screen). CouchCast finds and connects
-    it by itself (no API key to copy). Then add your sites on the same
-    screen, or in Jackett at `http://127.0.0.1:9117` on the PC.
+  - **Jackett** starts automatically on installed Windows copies. In **Search →
+    Manage sources → Browse sites**, filter by language and category, then tap
+    **Add**. Use the on/off switches to pause individual sites without losing
+    their settings. **Test all** checks which sites respond. Search results
+    appear as sites answer, with duplicate torrents combined by info hash or link.
+    Sites requiring an account are configured on the PC in Jackett.
+    If a dashboard password prevents site management, the combined feed can
+    still work. Search skips that feed if individual sites are switched off.
+  - On first start, CouchCast reuses an existing Jackett installation when
+    detected. Otherwise it downloads the official Windows x64 archive from
+    GitHub, verifies its SHA-256 checksum, and runs it locally under
+    `data_dir/jackett/`. No Windows service or administrator prompt is needed.
+    The private dashboard defaults to `http://127.0.0.1:19175`. The Jackett
+    version is pinned in `couchcast/managed_jackett.py` and updated through
+    CouchCast releases. Removing the Jackett source stops the private process
+    until you reconnect it. A failed download retries in the background.
+    For a development checkout set `jackett = "managed"` in `[search]` and
+    give it a separate `jackett_port` and data directory. Use
+    `jackett = "external"` to prevent automatic installation.
   - **A website:** under *Add a source → A website*. Search for anything on
     the site, copy the address of the results page, and put `{query}` where
     your search words were (e.g. `https://example.com/search?q={query}`).

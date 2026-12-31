@@ -4,15 +4,13 @@ automatically when it's installed on this PC."""
 
 from __future__ import annotations
 
-import json
 import logging
-import os
 import xml.etree.ElementTree as ET
-from pathlib import Path
 
 import httpx
 
 from .db import DB
+from .jackett import server_config
 from .search import Source, is_local
 
 log = logging.getLogger("couchcast.sources")
@@ -58,27 +56,17 @@ async def test_source(url: str, apikey: str) -> dict:
         return out
 
 
-def find_jackett() -> dict | None:
-    """Jackett keeps its API key in ServerConfig.json; on Windows under
-    ProgramData (service install) or the user's AppData."""
-    candidates = []
-    for var in ("ProgramData", "LOCALAPPDATA", "APPDATA"):
-        if os.environ.get(var):
-            candidates.append(Path(os.environ[var]) / "Jackett" / "ServerConfig.json")
-    candidates.append(Path.home() / ".config" / "Jackett" / "ServerConfig.json")
-    for p in candidates:
-        try:
-            cfg = json.loads(p.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            continue
-        if cfg.get("APIKey"):
-            return {"name": "Jackett", "url": JACKETT_FEED.format(port=cfg.get("Port") or 9117),
-                    "apikey": cfg["APIKey"], "auto": True}
+def find_jackett(config=server_config) -> dict | None:
+    cfg = config()
+    if cfg:
+        return {"name": "Jackett", "url": JACKETT_FEED.format(port=cfg.get("Port") or 9117),
+                "apikey": cfg["APIKey"], "auto": True}
     return None
 
 
 class SourceManager:
-    def __init__(self, db: DB, from_config: list[dict]):
+    def __init__(self, db: DB, from_config: list[dict], config=server_config):
+        self.config = config
         self.db = db
         self.from_config = [{**s, "from": "config"} for s in from_config]
         self.status: dict[str, dict] = {}  # url -> last test result
@@ -95,7 +83,8 @@ class SourceManager:
         return out
 
     def as_sources(self) -> list[Source]:
-        return [Source(s.get("name") or "Source", s["url"], s.get("apikey", ""), s.get("kind") or "torznab")
+        return [Source(s.get("name") or "Source", s["url"], s.get("apikey", ""), s.get("kind") or "torznab",
+                       jackett=bool(s.get("auto")))
                 for s in self.all()]
 
     async def add(self, name: str, url: str, apikey: str, auto: bool = False, kind: str = "torznab") -> dict:
@@ -104,6 +93,8 @@ class SourceManager:
             raise SourceError("the address should start with http:// or https://")
         result = await self.test(url, apikey.strip(), kind)
         saved = [s for s in self.saved() if s["url"] != url]
+        if auto:
+            saved = [s for s in saved if not s.get("auto")]
         saved.append({"name": name.strip() or "Source", "url": url, "apikey": apikey.strip(), "auto": auto,
                       "kind": kind})
         self.db.set_setting("sources", saved)
@@ -122,13 +113,15 @@ class SourceManager:
 
     def remove(self, url: str) -> None:
         self.db.set_setting("sources", [s for s in self.saved() if s["url"] != url])
-        if any(s["url"] == url for s in [find_jackett() or {}]):
+        if (find_jackett(self.config) or {}).get("url") == url:
             self.db.set_setting("jackett_dismissed", True)  # don't re-add it automatically
 
     async def connect_jackett(self) -> dict | None:
         """Connect Jackett if it's installed and not connected yet."""
-        j = find_jackett()
-        if not j or self.db.get_setting("jackett_dismissed") or any(s["url"] == j["url"] for s in self.all()):
+        j = find_jackett(self.config)
+        if not j or self.db.get_setting("jackett_dismissed") or any(
+                s["url"] == j["url"] and (not s.get("auto") or s.get("apikey") == j["apikey"])
+                for s in self.all()):
             return None
         try:
             result = await self.add(j["name"], j["url"], j["apikey"], auto=True)
@@ -140,7 +133,7 @@ class SourceManager:
 
     async def overview(self) -> dict:
         """Everything the phone's Sources screen shows, freshly tested."""
-        j = find_jackett()
+        j = find_jackett(self.config)
         sources = []
         for s in self.all():
             try:

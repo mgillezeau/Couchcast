@@ -24,6 +24,7 @@ from . import engine, health, updates
 from .config import IS_WINDOWS, Config, find_mpv, find_qbittorrent
 from .jackett import Jackett, JackettError
 from .jackett import server_config as jackett_config
+from .managed_jackett import ManagedJackett
 from .db import DB
 from .catalog import Catalog
 from .follows import Follows
@@ -85,7 +86,13 @@ class CouchCast:
         self._last_playing = time.monotonic()
         self.updates = Updates(self.db, cfg.updates.check, cfg.updates.auto)
         self.follows = Follows(self)
-        self.jackett = Jackett()
+        mode = cfg.search.jackett
+        managed = IS_WINDOWS and (mode == "managed" or (
+            mode == "auto" and updates.install_home() and (
+                (cfg.data_dir / "jackett/profile/ServerConfig.json").exists() or not jackett_config())))
+        self.managed = ManagedJackett(cfg.data_dir, cfg.search.jackett_port) if managed else None
+        self.jackett = Jackett(self.managed.url if self.managed else None)
+        self.jackett_task = None
         # Changes whenever the pages' files change; open pages reload when it does.
         self.static_version = hashlib.sha1(
             b"".join(p.read_bytes() for p in sorted(STATIC.iterdir()) if p.is_file())).hexdigest()[:10]
@@ -98,8 +105,10 @@ class CouchCast:
                                  cfg.metadata.tmdb_api_key)
         self._last_payload = ""
         self._storage: tuple[float, dict] | None = None
-        self.sources = SourceManager(self.db, cfg.search.all_sources())
-        self.search = Search(self.sources.as_sources())
+        self.sources = SourceManager(self.db, cfg.search.all_sources(),
+                                     self.managed.config if self.managed else jackett_config)
+        self.search = Search(self.sources.as_sources(), self.jackett)
+        self.search.disabled = set(self.db.get_setting("jackett_disabled", []))
         self.player = Player(find_mpv(cfg), cfg.player.fullscreen, cfg.player.extra_args,
                              headless=headless_player, prefs=self.db.get_setting("playback"))
         self.player.on_event(self._on_player_event)
@@ -118,7 +127,7 @@ class CouchCast:
         self.library.error = "Starting the download engine…"
         self._started_at = time.monotonic()
         self.library.restore_direct()
-        asyncio.create_task(self._watch_jackett())
+        self.jackett_task = asyncio.create_task(self._watch_jackett())
         self._task = asyncio.create_task(self._loop())
         log.info("Phone remote: %s   TV screen: %s/tv", self.lan_url, self.lan_url)
 
@@ -212,11 +221,27 @@ class CouchCast:
     async def _watch_jackett(self) -> None:
         """Connect Jackett automatically once it's installed and running."""
         while True:
-            if await self.sources.connect_jackett():
-                self.reload_sources()
-                self.toast("Jackett connected: its sites now show up in Search")
-                self.kick()
-            await asyncio.sleep(30)
+            try:
+                if self.db.get_setting("jackett_dismissed"):
+                    if self.managed:
+                        self.managed.stop()
+                    await asyncio.sleep(5)
+                    continue
+                if self.managed:
+                    await self.managed.start()
+                if await self.sources.connect_jackett():
+                    self.reload_sources()
+                    self.toast("Jackett connected. Choose sites in Search.")
+                    self.kick()
+                if self.managed and self.managed.status:
+                    if await self.jackett.ready():
+                        self.managed.status = ""
+                await asyncio.sleep(3 if self.managed else 30)
+            except Exception as exc:
+                log.warning("Jackett startup failed (%s)", type(exc).__name__)
+                if self.managed:
+                    self.managed.status = "Could not start Jackett. Check the network and port. Retrying in a minute."
+                await asyncio.sleep(60)
 
     def reload_sources(self) -> None:
         self.search.sources = self.sources.as_sources()
@@ -225,6 +250,11 @@ class CouchCast:
         self.save_progress()
         if self._task:
             self._task.cancel()
+        if self.jackett_task:
+            self.jackett_task.cancel()
+            await asyncio.gather(self.jackett_task, return_exceptions=True)
+        if self.managed:
+            self.managed.stop()
         await self.player.shutdown()
         await self.qbit.close()
         await self.metadata.close()
@@ -451,12 +481,6 @@ class CouchCast:
         log.info("Restart requested from the phone")
         self._run_script("restart.ps1")
 
-    def install_jackett(self) -> None:
-        if jackett_config():
-            raise RuntimeError("Jackett is already installed.")
-        log.info("Jackett install requested from the phone")
-        self._run_script("add-jackett.ps1", "-NoBrowser")
-
     def extra_problems(self) -> list[dict]:
         """Problems that aren't about the engine, player or disk (see health.py)."""
         p = self.updates.problem()
@@ -530,8 +554,10 @@ def create_app(cfg: Config, headless_player: bool = False, log_file: str | None 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await cc.start()
-        yield
-        await cc.stop()
+        try:
+            yield
+        finally:
+            await cc.stop()
 
     app = FastAPI(title="CouchCast", lifespan=lifespan)
     app.state.cc = cc
@@ -626,17 +652,21 @@ def create_app(cfg: Config, headless_player: bool = False, log_file: str | None 
         cc.db.set_setting("playback", prefs)
         return {"prefs": prefs}
 
+    def site_status(sites):
+        return {"ok": True, "sites": [{**site, "enabled": site["id"] not in cc.search.disabled}
+                                      for site in sites]}
+
     @app.get("/api/jackett")
     async def jackett_sites():
         try:
-            return {"ok": True, "sites": await cc.jackett.sites()}
+            return site_status(await cc.jackett.sites())
         except JackettError as e:
             return {"ok": False, "reason": str(e), "sites": []}
 
     @app.get("/api/jackett/catalog")
-    async def jackett_catalog(q: str = ""):
+    async def jackett_catalog(q: str = "", language: str = "", category: str = ""):
         try:
-            return {"sites": await cc.jackett.catalog(q)}
+            return {"sites": await cc.jackett.catalog(q, language=language, category=category, limit=1000)}
         except JackettError as e:
             raise HTTPException(409, str(e))
 
@@ -644,13 +674,25 @@ def create_app(cfg: Config, headless_player: bool = False, log_file: str | None 
     async def jackett_change(action: str, req: Request):
         b = await body(req)
         try:
+            site_id = str(b.get("id") or "")
+            if action == "toggle":
+                sites = await cc.jackett.sites()
+                if not any(s["id"] == site_id for s in sites) or type(b.get("enabled")) is not bool:
+                    raise HTTPException(400, "Choose an existing site and enable or disable it.")
+                if b["enabled"]:
+                    cc.search.disabled.discard(site_id)
+                else:
+                    cc.search.disabled.add(site_id)
+                cc.db.set_setting("jackett_disabled", sorted(cc.search.disabled))
+                return site_status(sites)
             if action == "add":
-                await cc.jackett.add(str(b.get("id") or ""))
+                await cc.jackett.add(site_id)
             elif action == "remove":
-                await cc.jackett.remove(str(b.get("id") or ""))
-            elif action == "install":
-                cc.install_jackett()
-                return {"ok": True}
+                await cc.jackett.remove(site_id)
+                cc.search.disabled.discard(site_id)
+                cc.db.set_setting("jackett_disabled", sorted(cc.search.disabled))
+            elif action == "test":
+                return site_status(await cc.jackett.test_all())
             else:
                 raise HTTPException(404, "unknown action")
         except (JackettError, RuntimeError) as e:
@@ -658,7 +700,7 @@ def create_app(cfg: Config, headless_player: bool = False, log_file: str | None 
         await cc.sources.connect_jackett()
         cc.reload_sources()
         cc.kick()
-        return {"ok": True, "sites": await cc.jackett.sites()}
+        return site_status(await cc.jackett.sites())
 
     @app.get("/api/log")
     async def tail_log(lines: int = 80):
@@ -847,7 +889,10 @@ def create_app(cfg: Config, headless_player: bool = False, log_file: str | None 
 
     @app.get("/api/sources")
     async def sources():
-        return await cc.sources.overview()
+        result = await cc.sources.overview()
+        if cc.managed:
+            result["jackett"].update(managed=True, status=cc.managed.status, url=cc.managed.url)
+        return result
 
     @app.post("/api/sources/add")
     async def add_source(req: Request):
@@ -873,6 +918,8 @@ def create_app(cfg: Config, headless_player: bool = False, log_file: str | None 
     @app.post("/api/sources/jackett")
     async def reconnect_jackett():
         cc.sources.reconnect_jackett_allowed()
+        if cc.managed:
+            return {"ok": True}
         result = await cc.sources.connect_jackett()
         cc.reload_sources()
         cc.kick()
@@ -900,6 +947,15 @@ def create_app(cfg: Config, headless_player: bool = False, log_file: str | None 
         cc.db.set_meta_query(b["key"], b["query"].strip())
         cc.kick()
         return {"ok": True}
+
+    @app.get("/api/search/stream")
+    async def search_stream(q: str):
+        async def results():
+            if q.strip():
+                async for snapshot in cc.search.progress(q.strip(), cc.jackett):
+                    yield json.dumps(snapshot) + "\n"
+        return StreamingResponse(results(), media_type="application/x-ndjson",
+                                 headers={"Cache-Control": "no-store"})
 
     @app.get("/api/search")
     async def search(q: str):
